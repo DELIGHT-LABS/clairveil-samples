@@ -110,7 +110,7 @@ function memoryStorage() {
   };
 }
 
-test("sample DApp resolves the sibling local ClairveilJS v0.3.1 package", async () => {
+test("sample DApp resolves the sibling local ClairveilJS v0.6.1 package", async () => {
   const dappPackage = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const sdkPackage = JSON.parse(await readFile(new URL("../node_modules/clairveiljs/package.json", import.meta.url), "utf8"));
   const resolvedSdk = await realpath(new URL("../node_modules/clairveiljs", import.meta.url));
@@ -118,7 +118,7 @@ test("sample DApp resolves the sibling local ClairveilJS v0.3.1 package", async 
 
   assert.equal(dappPackage.dependencies.clairveiljs, "file:../clairveiljs");
   assert.equal(sdkPackage.name, "clairveiljs");
-  assert.equal(sdkPackage.version, "0.3.1");
+  assert.equal(sdkPackage.version, "0.6.1");
   assert.equal(resolvedSdk, expectedSdk);
 });
 

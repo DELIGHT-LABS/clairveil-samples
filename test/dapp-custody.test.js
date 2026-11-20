@@ -78,6 +78,74 @@ async function mount(t, overrides = {}) {
   return { app, dom, runtimes, $, click, connect, chainCalls };
 }
 
+test('default profile loader accepts V2-sized descriptors and still rejects oversized responses', async t => {
+  const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL('http://127.0.0.1:4320/') });
+  t.after(() => {
+    if (previousLocation) Object.defineProperty(globalThis, 'location', previousLocation);
+    else delete globalThis.location;
+  });
+  let selected = structuredClone(profiles);
+  for (const profile of Object.values(selected)) {
+    profile.registration = { deployment: { preparation: { audit: { manifestBase64: 'A'.repeat(12000) } } } };
+  }
+  const serialized = JSON.stringify(selected);
+  assert.ok(Buffer.byteLength(serialized) > 16384);
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, 'http://127.0.0.1:4320/custody-profiles.json');
+    const body = JSON.stringify(selected);
+    const response = new Response(body, { headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) } });
+    Object.defineProperty(response, 'url', { value: url });
+    return response;
+  });
+  const valid = await mount(t, { loadProfiles: undefined });
+  assert.equal(valid.$('connectKeplr').disabled, false);
+  assert.equal(valid.$('dappChainSelect').options.length, 2);
+  selected = { ...selected, padding: 'A'.repeat(65536) };
+  const oversized = await mount(t, { loadProfiles: undefined });
+  assert.equal(oversized.$('connectKeplr').disabled, true);
+  assert.equal(oversized.app.runtime, undefined);
+  assert.match(oversized.dom.window.document.body.textContent, /Cannot load the custody profiles/);
+});
+
+for (const kind of ['deposit', 'transfer', 'withdraw']) test(`${kind} confirmation updates both balances without another button or custody presentation`, async t => {
+  let publicReads = 0, privateReads = 0, publicBalance = '1000';
+  const f = await mount(t, { chainActions: { readTransparentBalance: async () => { publicReads++; return publicBalance; } } });
+  await f.connect();
+  assert.equal(f.$('myClairBalance').textContent, '1000 uclair');
+  f.app.runtime.client.getBalances = async () => {
+    privateReads++;
+    return { syncStatus: 'current', asOfHeight: '55', rows: [{ assetDenom: 'uclair', verificationState: 'verified', spendableBaseUnits: '1', reservedBaseUnits: '0' }] };
+  };
+  await f.app.runtime.session.publicAccount();
+  await f.click({ deposit: 'depositFromKeplr', transfer: 'transferFromVeiled', withdraw: 'withdrawFromVeiled' }[kind]);
+  const presentations = f.app.runtime.presentations;
+  publicBalance = { deposit: '999', transfer: '1000', withdraw: '1001' }[kind];
+  f.app.runtime.setOperation({ operationId: kind, kind, state: 'confirmed', statusRevision: '3', transactionHash: 'a'.repeat(64) });
+  await f.app.runtime.session.poll(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.$('myClairBalance').textContent, `${publicBalance} uclair`);
+  assert.equal(f.$('keplrBalance').textContent, `${publicBalance} uclair`);
+  assert.match(f.$('myKeplrSpendable').textContent, /^1 uclair/);
+  assert.doesNotMatch(f.$('noteSyncState').textContent, /refresh trusted scan|Unknown/);
+  if (kind === 'deposit') assert.match(f.$('keplrDepositRecovery').textContent, /updated/i);
+  assert.equal(f.app.runtime.presentations, presentations);
+  await f.app.runtime.session.refresh(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(publicReads, 2);
+  assert.equal(privateReads, 1);
+});
+
+test('a late automatic ordinary balance cannot repopulate an invalidated session', async t => {
+  let release;
+  const f = await mount(t, { chainActions: { readTransparentBalance: () => new Promise(resolve => { release = resolve; }) } });
+  await f.click('connectKeplr');
+  assert.equal(f.$('myClairBalance').textContent, 'Updating balance…');
+  f.app.runtime.provider.invalidate();
+  release('999'); await tick();
+  assert.equal(f.$('myClairBalance').textContent, 'Unknown');
+  assert.equal(f.$('keplrBalance').textContent, 'Unknown');
+  assert.equal(f.$('myKeplrSpendable').textContent, 'Connect custody to view your balance');
+});
+
 test('main sample keeps Wallet Session / Clair / Veiled and removes standalone/private-key interfaces', async t => {
   const f = await mount(t);
   const markup = f.dom.window.document.body.innerHTML;
@@ -306,10 +374,10 @@ test('existing deposit control requests custody approval and separate signing di
   f.app.runtime.setOperation({ operationId: 'deposit', kind: 'deposit', state: 'awaiting_chain_signature', publicArtifact: {} });
   await f.app.runtime.session.refresh(); await f.click('custodySubmit'); await f.click('custodySubmit');
   assert.equal(f.app.runtime.calls.filter(call => call[0] === 'submit').length, 1);
-  assert.doesNotMatch(f.$('keplrDepositRecovery').textContent, /Effects confirmed/);
+  assert.doesNotMatch(f.$('keplrDepositRecovery').textContent, /Deposit received/);
   f.app.runtime.setOperation({ operationId: 'deposit', kind: 'deposit', state: 'confirmed' });
   await f.app.runtime.session.refresh();
-  assert.match(f.$('keplrDepositRecovery').textContent, /Effects confirmed/);
+  assert.match(f.$('keplrDepositRecovery').textContent, /Deposit received/);
 });
 
 test('main transfer and withdrawal honor the existing recipient, amount and self-view inputs', async t => {
@@ -546,7 +614,8 @@ test('a known faucet transaction is reconciled without another funding request',
 
 test('main balance and disclosure panels render only granted verified results and clear on invalidation', async t => {
   const f = await mount(t); await f.connect(); await f.click('setupKeplrPrivacy');
-  await f.click('scanKeplrNotes'); assert.match(f.$('myKeplrSpendable').textContent, /Unknown/);
+  await f.click('scanKeplrNotes'); assert.equal(f.$('myKeplrSpendable').textContent, 'Balance update unavailable');
+  assert.doesNotMatch(f.$('myKeplrSpendable').textContent, /\d+ uclair/);
   f.app.runtime.client.getBalances = async () => ({ syncStatus: 'current', rows: [{ assetDenom: 'uclair', verificationState: 'verified', spendableBaseUnits: '42' }] });
   await f.click('scanKeplrNotes'); assert.match(f.$('myKeplrSpendable').textContent, /42 uclair/);
   f.$('disclosureSourceTxHash').value = 'a'.repeat(64); f.$('disclosureSourceTxHash').dispatchEvent(new f.dom.window.Event('input'));
@@ -556,7 +625,7 @@ test('main balance and disclosure panels render only granted verified results an
     delivery: 'page', transactionHash: 'a'.repeat(64), plane: 'self_view', verificationStatus: 'verified', disclosedFields: ['amount'], fields: { amount: { amountBaseUnits: '42', assetDenom: 'uclair' } } } });
   await f.app.runtime.session.refresh(); assert.equal(f.$('eventDisclosureAmount').textContent, '42 uclair');
   f.app.runtime.provider.invalidate(); assert.equal(f.$('eventDisclosureAmount').textContent, '—');
-  assert.match(f.$('myKeplrSpendable').textContent, /Unknown/); assert.equal(f.$('depositFromKeplr').disabled, true);
+  assert.equal(f.$('myKeplrSpendable').textContent, 'Connect custody to view your balance'); assert.equal(f.$('depositFromKeplr').disabled, true);
 });
 
 const tick = () => new Promise(resolve => setImmediate(resolve));

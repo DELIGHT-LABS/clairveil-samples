@@ -12,7 +12,7 @@ export function createCustodyRuntime({ profile, onChange, browser = window }) {
   try {
     const wallet = createCustodyWallet(profile, browser);
     const client = createClairveilDappClient({ custodyProvider: provider, chainWallet: wallet,
-      validateArtifact: createArtifactVerifier({ profileDigest: profile.profileDigest, chainId: profile.caip, assetDenom: profile.denom,
+      validateArtifact: createArtifactVerifier({ protocol: profile.protocol ?? 'note-v1', profileDigest: profile.profileDigest, chainId: profile.caip, assetDenom: profile.denom,
         ...(profile.contract ? { contractAddress: profile.contract, protocolChainId: profile.chainId } : {}) }),
       broadcastCosmos: broadcastCustodyCosmos
     });

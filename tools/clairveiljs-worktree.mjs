@@ -44,9 +44,9 @@ async function validatedClairveilJSDirectory(options = {}) {
       cause: error
     });
   }
-  if (packageMetadata?.name !== "clairveiljs" || packageMetadata?.version !== "0.3.1") {
+  if (packageMetadata?.name !== "clairveiljs" || packageMetadata?.version !== "0.6.1") {
     throw new Error(
-      `CLAIRVEILJS_DIR must contain clairveiljs v0.3.1, got ${packageMetadata?.name || "unknown"}@${packageMetadata?.version || "unknown"}`
+      `CLAIRVEILJS_DIR must contain clairveiljs v0.6.1, got ${packageMetadata?.name || "unknown"}@${packageMetadata?.version || "unknown"}`
     );
   }
   return realpath(sdkDirectory);

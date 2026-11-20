@@ -1,5 +1,7 @@
 # Clairveil DApp
 
+저장소 버전: `0.6.1`. SDK 작업 트리 명령은 `clairveiljs@0.6.1`을 요구합니다. 커스터디 DApp 번들은 `vendor/custody-sdk.json`에 기록한 기존 검증 SDK archive와 무결성을 유지하며 해당 archive의 패키지 메타데이터 버전은 `0.3.1`입니다.
+
 영문 버전: [README.md](./README.md)
 
 메인 샘플 `/`의 기존 Wallet Session, Clair, Veiled, Privacy Events 레이아웃에서 Clairveil Custody로 개인정보 작업을 처리합니다. 별도 커스타디 화면이나 실행 명령은 없습니다. Keplr/MetaMask는 일반 체인 계정과 공개 거래 서명을, 확장은 개인정보 키·노트·승인·노트 선택·예약·증명을 담당합니다.
@@ -8,7 +10,7 @@
 
 Node 22.16 이상을 사용하고 `npm ci`로 샘플 의존성을 준비하세요. `npm run build:dapp`, 번들 최신성 검사와 합성 테스트는 `vendor/`에 포함한 고정 SDK archive를 `@clairveil/custody-sdk`로 설치해 사용하므로 custody 체크아웃이나 실행 중인 체인이 필요하지 않습니다. `vendor/custody-sdk.json`에 SHA-512 무결성과 upstream 소스 출처를 기록합니다. 커스타디가 고정한 것과 동일한 미출시 SDK 스냅샷이며 새 SDK 구현이나 배포 버전이 아닙니다. archive에 Apache-2.0 라이선스가 포함되어 있습니다.
 
-로컬 지갑 테스트를 하려면 먼저 형제 `clairveil-custody` 저장소의 `.spike-build/cc007-host` 후보와 기존 로컬 체인·prover를 준비합니다. 일회용 Chrome/Chromium 프로필에 해당 `extension` 디렉터리와 Keplr 또는 MetaMask를 로드하세요. 호스트 SDK 고정값은 커스타디 저장소의 `tests/custody/sdk-package.json`이 계속 소유하며, 로컬 시작 시 샘플 archive와 일치해야 합니다.
+로컬 지갑 테스트를 하려면 먼저 형제 `clairveil-custody` 저장소의 V2 후보를 준비·선택하고 기존 로컬 체인·prover를 준비합니다. Custody V2 빌드 안내에 따라 정확한 확장 origin용으로 고정한 native witness·verifier kit를 준비한 뒤 일회용 Chrome/Chromium profile에 선택한 후보의 `extension` 디렉터리와 Keplr 또는 MetaMask를 로드하세요. 현재 profile은 Cosmos·EVM의 입금·전송·출금을 지원하고 승인한 network descriptor에 명시된 경우 typed user/self-view disclosure 조회를 지원합니다. 호스트 SDK 고정값은 커스타디 저장소의 `tests/custody/sdk-package.json`이 계속 소유하며, 로컬 시작 시 샘플 archive와 일치해야 합니다.
 
 ```bash
 npm start
@@ -19,9 +21,15 @@ npm run test:custody
 npm run test:dapp
 ```
 
-`npm start` / `npm run dev` / `npm run start:local`은 `public/dapp-entry.jsx` → 기존 `public/dapp-view.jsx`와 `public/sample-custody-app.js`를 빌드하고 `server.js`로 기존 `public/index.html`, `styles.css`를 제공합니다. 이 실행 명령들은 `build:dapp:local` (`tools/build-dapp.mjs --local-host`)을 사용해 호스트 manifest·기록된 모든 파일·고정 SDK archive·설치 SDK·consumer lock·소스 patch를 확인한 뒤 공개 custody-provider·dapp·chain-wallet export를 번들링합니다. 아티팩트가 없거나 다르면 빌드를 중단합니다. `CLAIRVEIL_CUSTODY_DIR`, `CC003_CONSUMER_DIR`, `CC003_SDK_TARBALL`은 같은 고정 바이트의 위치만 옮길 수 있습니다. 이 명령은 형제 호스트 재빌드, SDK 설치, 체인 시작·초기화, 계정 충전을 하지 않습니다.
+`npm start` / `npm run dev` / `npm run start:local`은 `public/dapp-entry.jsx` → 기존 `public/dapp-view.jsx`와 `public/sample-custody-app.js`를 빌드하고 `server.js`로 기존 `public/index.html`, `styles.css`를 제공합니다. 이 실행 명령들은 `build:dapp:local` (`tools/build-dapp.mjs --audit-host`)을 사용해 호스트 manifest·기록된 모든 파일·고정 SDK archive·설치 SDK·consumer lock·소스 patch를 확인한 뒤 공개 custody-provider·dapp·chain-wallet export를 번들링합니다. 아티팩트가 없거나 다르면 빌드를 중단합니다. `CLAIRVEIL_CUSTODY_DIR`와 `CLAIRVEIL_AUDIT_HOST_DIR`는 Custody 저장소·명시적 V2 빌드를 선택하며 `CC003_CONSUMER_DIR`와 `CC003_SDK_TARBALL`은 같은 고정 SDK byte의 위치만 바꿀 수 있습니다. 이 명령은 형제 호스트 재빌드, SDK 설치, 체인 시작·초기화, 계정 충전을 하지 않습니다.
+
+터미널을 바꿔도 로컬 빌드 선택을 유지하려면 `.custody-build/audit-host.json`에 `version: 1`, `directory`, `buildSha256` 세 필드를 저장합니다. 디렉터리는 절대 경로 또는 Custody 저장소 기준 상대 경로이며, 해시는 해당 빌드 `build-evidence.json`의 소문자 SHA-256입니다. Git에서 제외된 이 로컬 설정은 원본 빌드와 증거를 보존합니다. 선택 순서는 명시적인 `CLAIRVEIL_AUDIT_HOST_DIR` 환경변수, 이 로컬 파일, 둘 다 없을 때의 `.spike-build/audit-field-host`입니다. 설정이 잘못됐거나 선택한 빌드가 없거나 해시가 달라지면 다른 빌드를 선택하지 않고 시작을 중단합니다. SDK·빌드 파일 검사는 모두 유지됩니다. 생성된 `custody-build.json`에는 로컬 선택 파일의 해시도 기록되며, 이것이 새로운 체인·지갑 검증을 의미하지는 않습니다.
 
 `start:local`도 이미 준비된 서비스를 사용하는 같은 커스타디 샘플을 엽니다. 과거 체인 초기화 runner를 호출하지 않습니다.
+
+커스터디 체인 프록시는 서버 시작 시 `public/custody-profiles.json`을 읽고, Cosmos 단일 broadcast를 포함한 두 transport의 RPC/REST 요청에 해당 주소를 사용합니다. 포트가 명시된 HTTP loopback origin만 허용하며, 주소가 없거나 잘못되면 시작을 중단합니다. 다른 호스트 배포를 선택하면 다시 빌드하고 서버를 재시작해야 합니다.
+
+브라우저는 두 V2 descriptor와 고정 artifact manifest를 포함할 수 있도록 네트워크 프로필 JSON을 최대 64 KiB까지 읽습니다. 이보다 큰 응답은 네트워크 컨트롤을 활성화하기 전에 거절합니다.
 
 현재 호스트의 origin 허용 정책 때문에 4320 포트를 사용합니다. 메인 화면은 `/`이며 `/custody`, `/custody.html`은 404입니다. 별도 커스타디 HTML·React·CSS, 번들 빌더·서버·화면 전용 검증 명령을 제거했습니다. 기본 브라우저 번들은 `public/app.js`, wallet-kernel, 페이지 개인정보 파생, 암호화 노트 저장소를 포함하지 않으며 페이지 개인정보 root 서명으로 대체하지 않습니다. 남아 있는 기존 컨트롤러와 테스트는 과거 소스 검증이며 메인 브라우저 진입점이 아닙니다.
 
@@ -30,12 +38,12 @@ npm run test:dapp
 사용자가 직접 누르는 모든 커스터디 버튼은 설치된 확장 작업창을 열거나 앞으로 가져온 뒤, 창 초기화가 끝나면 기존 요청을 한 번만 보냅니다. 연결·연결 해제, 승인 요청, 공개 주소·잔액 조회, 정보 공개, 상태 조회·재확인·취소, 복구 조회에 적용합니다. 창을 여는 것으로 동의를 승인하거나 금고 잠금을 해제하지 않습니다. 연결 설정은 사이트의 공개 network descriptor를 보내 등록 승인을 기다린 뒤 기존 연결 요청을 보내며, 다른 버튼은 창 표시만 먼저 수행합니다. 자동 폴링과 일반 지갑·체인 버튼은 포커스를 옮기지 않습니다. 같은 브라우저에서 호환 확장이 응답하지 않으면 커스터디 변경 요청을 보내지 않고 설치·활성화 안내를 표시합니다. 브리지 업데이트 후에는 unpacked 확장과 이 페이지를 새로고침하세요.
 
 1. **Wallet Session**에서 Cosmos 또는 EVM을 선택하고 **Request custody connection**을 누릅니다. 한 번의 클릭으로 공개 network descriptor를 보내고, 커스터디 계정 생성·잠금 해제와 필요한 네트워크 등록을 진행하며, 페이지에 일반 지갑 연결이 없으면 Keplr/MetaMask를 연결한 뒤 별도의 사이트 연결 요청을 보냅니다. 페이지 새로고침 직후에도 같은 흐름으로 동작합니다. 네트워크 등록 거절이나 일반 지갑 연결 실패 시 사이트 권한 요청 전에 멈춥니다. 샘플을 표시하는 같은 브라우저에 두 확장이 설치되어 있어야 합니다. 입금 전 커스터디의 독립 백업 저장·검증을 완료하세요.
-2. 커스터디에서 사이트 연결을 승인해 선택한 권한을 부여합니다. 주소·잔액·전송·출금·공개 권한 체크박스는 기본 선택이며, 입금 권한만 요청하려면 연결 요청 전에 해제합니다. 승인한 네트워크는 잠금 해제·재시작 후 커스터디 드롭다운에 유지됩니다. 같은 descriptor는 다시 등록하지 않고, 같은 네트워크 ID의 설정이 달라지면 거절합니다. 페이지 새로고침은 이전 커스터디 handle을 폐기하며 다음 명시적 연결 클릭은 거래를 재실행하지 않고 새 동의를 요청합니다. 연결 시 privacy root를 서명하지 않습니다. **Read approved privacy address**로 허용된 shielded 주소를 조회합니다.
-3. **Clair**의 입금 수량에 프로토콜 uint64 범위인 정수 1–18446744073709551615 최소 단위를 입력하고 **Request deposit approval**을 누릅니다. 커스타디에서 목적지·수량·원격 prover witness 공개를 검토합니다. 작업 영역에서 승인·증명 진행 상황을 확인하고 구체 단계가 준비되면 **Sign approved step in chain wallet**을 명시적으로 누릅니다. 커스타디의 `confirmed`만 검증된 체인 효과를 의미하며 지갑 해시만으로 완료를 표시하지 않습니다.
-4. **Veiled**에서 확장의 trusted scan을 새로고침하고 **Read custody balance**를 누릅니다. current·verified 합계 응답만 수량을 표시하며 unknown/incomplete는 0이 아닙니다. 원시 노트·스캔 캐시·개인 백업은 확장에 남습니다.
+2. 커스터디에서 사이트 연결을 승인해 선택한 권한을 부여합니다. 전체 작업 체크박스는 기본 선택이며 주소·잔액·전송·출금과 profile이 지원하는 공개 권한만 요청합니다. 입금 권한만 요청하려면 연결 요청 전에 해제합니다. 승인한 네트워크는 잠금 해제·재시작 후 커스터디 드롭다운에 유지됩니다. 같은 descriptor는 다시 등록하지 않고, 같은 네트워크 ID의 설정이 달라지면 거절합니다. 페이지 새로고침은 이전 커스터디 handle을 폐기하며 다음 명시적 연결 클릭은 거래를 재실행하지 않고 새 동의를 요청합니다. 연결 시 privacy root를 서명하지 않습니다. **Read approved privacy address**로 허용된 shielded 주소를 조회합니다.
+3. **Clair**의 입금 수량에 명시적 V2 profile의 정수 1–340282366920938463463374607431768211455 최소 단위(legacy profile은 uint64 한도)를 입력하고 **Request deposit approval**을 누릅니다. 커스타디에서 목적지·수량·원격 prover witness 공개를 검토합니다. 작업 영역에서 승인·증명 진행 상황을 확인하고 구체 단계가 준비되면 **Sign approved step in chain wallet**을 명시적으로 누릅니다. 커스타디의 `confirmed`만 검증된 체인 효과를 의미하며 지갑 해시만으로 완료를 표시하지 않습니다.
+4. 커스터디가 입금·전송 단계·출금을 확정하면 신뢰 scan을 자동 갱신합니다. Sample의 표시 잔액은 상위 전송 전체가 확정된 뒤 갱신하며 보조 단계만의 확정으로는 갱신하지 않습니다. Sample은 추가 승인 창 없이 일반 잔액과 `balance.read` 권한을 받은 비공개 잔액을 함께 갱신합니다. 동기화 중에는 **Updating balance…**를 표시하며 대기 시간을 늘려 합계 조회를 최대 여섯 번 수행합니다. 현재 검증된 응답만 금액을 표시하며 unknown/incomplete는 0이 아닙니다. 갱신 실패 시에도 거래 확정을 유지하고 커스터디의 scan을 갱신한 뒤 **Refresh private balance**로 수동 재조회할 수 있습니다. 일반 지갑 연결 시에도 일반 잔액을 자동 조회합니다. 잔액 재조회는 거래에 서명하거나 다시 제출하지 않습니다. Raw note·scan cache·비공개 백업은 확장에만 보관합니다.
 5. 기존 전송 수량·shielded 수신자를 입력하고 **Request transfer approval**을 누릅니다. 비어 있는 전송 수신자는 처음에 승인된 자기 주소를 사용하지만 입력한 수신자는 보존합니다. None/Public/Recipient encrypted 모드, Amount/From/To 공개 필드, 수신자 공개 키와 self-view 체크박스를 명시적 intent에 전달합니다. Advanced를 끄면 숨겨진 입력에 이전 공개·암호화 설정이 남아 있어도 항상 `all-private`/`none`으로 요청하며, 별도의 self-view 선택은 유지합니다. 잘못된 정책이나 키는 제출 전에 고정된 SDK 스키마로 거절합니다. 0 입금 보조·자기 병합·최종 전송의 각 단계는 별도 확장 승인과 일반 지갑 제출이 필요하며 보조 단계 확인이 상위 전송 완료는 아닙니다. 출금은 입력한 일반 수신자를 보존합니다. 정확한 금액의 노트가 없어 커스터디가 승인 데이터 발급·제출 전에 `4202`를 반환하면 **Request exact-note preparation**으로 승인된 자기 shielded 주소에 해당 금액의 비공개 전송을 명시적으로 요청합니다. 준비 단계마다 별도로 승인·서명합니다. 상위 준비 전송 전체가 커스터디에서 확인되면 **Resume withdrawal approval**으로 출금을 다시 요청합니다. 중간에 폼을 편집해도 원래 금액과 수신자를 사용합니다. 폴링은 준비나 출금 재개를 자동 실행하지 않습니다. 다른 체인 작업의 실패, 이미 발급된 승인과 결과가 불명확한 요청은 제출 차단을 유지합니다.
-6. **Privacy Events**에서 **Next events** / **Previous events**로 오래된 이벤트부터 30건씩 탐색합니다. **Refresh Events**는 현재 페이지를 갱신합니다. 조회 실패 시 현재 페이지를 유지하고 네트워크 변경 시 대기 중인 페이지 응답을 폐기합니다. 목록의 이벤트를 선택하거나 확인된 전송 해시(EVM은 Ethereum `0x` 해시)를 입력한 뒤 User/Self-view를 선택합니다. 직접 입력한 해시는 `0x` 접두사 유무와 관계없이 제출 전에 Cosmos는 접두사 없는 소문자 hex, EVM은 `0x`가 붙은 소문자 hex로 정규화합니다. 잘못된 해시는 작업 생성이나 후속 요청 차단 없이 로컬에서 거절합니다. EVM에는 Cosmos envelope 해시가 아닌 Ethereum 거래 해시를 입력해야 합니다. EVM 이벤트를 선택하면 크기·시간을 제한한 읽기 전용 체인 조회로 Cosmos envelope 해시를 별개의 Ethereum 해시에 연결합니다. 연결이 없거나 모호하거나 실패하면 요청을 비활성화합니다. 이벤트 선택만으로 공개를 요청하지 않습니다. **Fields to request**에서 Amount·From·To 중 조회할 필드를 선택합니다. 기존 공개 버튼은 trusted preview·release 승인을 포함하여 선택한 필드만 커스터디에 요청합니다. 초기 선택은 Amount이며, 금액 없이 From 또는 To만 공개된 거래도 해당 필드만 요청할 수 있습니다. 아무 필드도 선택하지 않으면 요청하지 않습니다. 페이지에서 공개 scalar나 원시 event/witness 입력으로 복호화하지 않습니다. 페이지 전달 또는 trusted-wallet 전용 표시를 선택할 수 있습니다. 승인·검증된 page 전달 결과는 작업·거래·공개 영역·전달 대상·필드가 현재 선택과 일치할 때만 선택한 값과 검증 정보를 표시합니다. 이벤트·직접 입력한 해시·공개 영역·전달 대상·필드를 바꾸면 공개된 값을 모두 지우고 늦은 응답도 차단하며, 이전 선택으로 되돌려도 과거 결과를 다시 표시하지 않습니다.
-7. 재시작 뒤 기존 작업을 조회하려면 연결 전에 Wallet Session에 공개 작업 ID를 입력합니다. 고정된 SDK가 제출 전에 ID의 정규 인코딩과 중복을 검증하므로 입력 오류는 즉시 수정해 다시 요청할 수 있습니다. 새 복구 동의는 작업 생성·제출 권한을 주지 않습니다. 복구 금고는 지원 프로필에서 새 입금을 허용할 수 있지만 이전·새 노트 지출 제한은 유지됩니다. 백업 검증이나 스캔으로 해제되지 않습니다.
+6. 공개 조회를 명시적으로 지원하는 profile의 **Privacy Events**에서 **Next events** / **Previous events**로 오래된 이벤트부터 30건씩 탐색합니다. **Refresh Events**는 현재 페이지를 갱신합니다. 조회 실패 시 현재 페이지를 유지하고 네트워크 변경 시 대기 중인 페이지 응답을 폐기합니다. 목록의 이벤트를 선택하거나 확인된 전송 해시(EVM은 Ethereum `0x` 해시)를 입력한 뒤 User/Self-view를 선택합니다. 직접 입력한 해시는 `0x` 접두사 유무와 관계없이 제출 전에 Cosmos는 접두사 없는 소문자 hex, EVM은 `0x`가 붙은 소문자 hex로 정규화합니다. 잘못된 해시는 작업 생성이나 후속 요청 차단 없이 로컬에서 거절합니다. EVM에는 Cosmos envelope 해시가 아닌 Ethereum 거래 해시를 입력해야 합니다. EVM 이벤트를 선택하면 크기·시간을 제한한 읽기 전용 체인 조회로 Cosmos envelope 해시를 별개의 Ethereum 해시에 연결합니다. 연결이 없거나 모호하거나 실패하면 요청을 비활성화합니다. 이벤트 선택만으로 공개를 요청하지 않습니다. **Fields to request**에서 Amount·From·To 중 조회할 필드를 선택합니다. 기존 공개 버튼은 trusted preview·release 승인을 포함하여 선택한 필드만 커스터디에 요청합니다. 초기 선택은 Amount이며, 금액 없이 From 또는 To만 공개된 거래도 해당 필드만 요청할 수 있습니다. 아무 필드도 선택하지 않으면 요청하지 않습니다. 페이지에서 공개 scalar나 원시 event/witness 입력으로 복호화하지 않습니다. 페이지 전달 또는 trusted-wallet 전용 표시를 선택할 수 있습니다. 승인·검증된 page 전달 결과는 작업·거래·공개 영역·전달 대상·필드가 현재 선택과 일치할 때만 선택한 값과 검증 정보를 표시합니다. 이벤트·직접 입력한 해시·공개 영역·전달 대상·필드를 바꾸면 공개된 값을 모두 지우고 늦은 응답도 차단하며, 이전 선택으로 되돌려도 과거 결과를 다시 표시하지 않습니다.
+7. 재시작 뒤 기존 작업을 조회하려면 연결 전에 Wallet Session에 공개 작업 ID를 입력합니다. 고정된 SDK가 제출 전에 ID의 정규 인코딩과 중복을 검증하므로 입력 오류는 즉시 수정해 다시 요청할 수 있습니다. 새 복구 동의는 작업 생성·제출 권한을 주지 않습니다. 지원 profile에서는 저장한 백업 쌍을 검증하고 신뢰된 재스캔을 완료하면 복원된 사용 가능 노트를 지출할 수 있습니다. 알려진 미결 거래의 입력은 계속 보호합니다. 이전 키 복사본이나 알려지지 않은 과거 서명 권한을 무효화하지는 않습니다.
 
 연결을 승인받기 전에 알고 있는 대기 연결 요청을 더 이상 조회할 수 없으면(`4103`) 폴링을 멈추고 **Connection request unavailable**을 표시합니다. **Request custody connection**으로 새 동의를 요청하거나 **Disconnect**로 지갑 선택에 돌아갈 수 있습니다. 마지막 host snapshot을 보존하며 작업의 최종 상태를 임의로 만들지 않습니다. 자동 재시도는 하지 않으며 응답이 불명확한 변경 요청·발급된 승인 데이터·미확정 체인 거래를 해제하지 않습니다. 커스터디에서 새 사이트 연결을 승인하고 독립 백업 검증을 마친 뒤 입금하세요.
 
@@ -80,14 +88,14 @@ workspace/
 cd ..
 git clone https://github.com/DELIGHT-LABS/clairveiljs.git clairveiljs
 cd clairveiljs
-git checkout faf220d5b2fa1a186c30893ca74d765474015aee
+git checkout ac1011bc670c8df6cc9fb94762f9eca793e5da0f
 npm ci
 cd ../clairveil-samples
 npm ci
 npm run build:dapp
 ```
 
-SDK 디렉터리가 이미 있으면 다시 clone하지 말고 해당 checkout을 사용하세요. 샘플과 호환되는 검토된 SDK ref를 선택해야 합니다. 현재 검증한 SDK commit은 `faf220d5b2fa1a186c30893ca74d765474015aee`입니다(package version `0.3.1`, Cosmos v0.4 deposit contract 포함). 이 snapshot을 재현하려면 `npm ci` 전에 해당 ref를 checkout하세요. React 테스트의 jsdom과 고정된 SDK의 ES 모듈 의존성을 모두 지원하려면 Node.js `^22.16.0 || >=24.0.0`와 npm이 필요합니다. Node.js 22.x 중 22.16 이상을 권장합니다.
+SDK 디렉터리가 이미 있으면 다시 clone하지 말고 해당 checkout을 사용하세요. 샘플과 호환되는 검토된 SDK ref를 선택해야 합니다. 현재 검증한 SDK commit은 `ac1011bc670c8df6cc9fb94762f9eca793e5da0f`입니다(package version `0.6.1`, Core v0.6.1 V2 지원과 기존 Cosmos v0.4 deposit contract 포함). 이 snapshot을 재현하려면 `npm ci` 전에 해당 ref를 checkout하세요. React 테스트의 jsdom과 고정된 SDK의 ES 모듈 의존성을 모두 지원하려면 Node.js `^22.16.0 || >=24.0.0`와 npm이 필요합니다. Node.js 22.x 중 22.16 이상을 권장합니다.
 
 ### 2A. 이미 실행 중인 체인 테스트
 
@@ -182,7 +190,7 @@ Health 실패 시 endpoint 연결, chain ID, CORS, privacy query route부터 확
 
 SDK는 형제 checkout을 `"clairveiljs": "file:../clairveiljs"`로 직접 참조합니다. 이 repository를 `clairveiljs/`, `clairveil/`과 나란히 두고 SDK 변경 후 여기서 `npm install`을 실행하세요. Lockfile은 로컬 ClairveilJS `0.3.1`을 고정하고, SDK 코드는 `public/app.bundle.js`에 bundle됩니다. Local CLI와 administrator helper는 형제 `../clairveil` Core checkout을 사용합니다.
 
-`package.json`이나 lockfile을 바꾸지 않고 다른 로컬 ClairveilJS v0.3.1 worktree를 테스트하려면 명령에 `CLAIRVEILJS_DIR`을 지정합니다. DApp script가 선택한 package를 검증하고 로컬 `node_modules/clairveiljs` symlink만 다시 연결합니다.
+`package.json`이나 lockfile을 바꾸지 않고 다른 로컬 ClairveilJS v0.6.1 worktree를 테스트하려면 명령에 `CLAIRVEILJS_DIR`을 지정합니다. DApp script가 선택한 package를 검증하고 로컬 `node_modules/clairveiljs` symlink만 다시 연결합니다.
 
 ```sh
 CLAIRVEILJS_DIR=/absolute/path/to/clairveiljs-worktree npm run build:dapp

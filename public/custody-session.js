@@ -14,11 +14,13 @@ const canonical = value => JSON.stringify(value, function (_key, item) {
 });
 
 export function createCustodySession({ client, provider, wallet, profile, onChange = () => {}, now = () => performance.now() }) {
+  const disclosureEnabled = profile.protocol === 'audit-field-v2' ? profile.registration?.disclosure === true : profile.disclosure !== false;
   const state = { actor: null, capabilities: null, connection: null, connectionUnavailable: false, operation: null, busy: false,
-    invalidated: false, uncertain: false, submissionAttempted: false, balances: null, publicAccount: null, activeOperation: null, withdrawalPreparation: null, recoveryRequired: false, reconciliationExhausted: false, error: '' };
+    invalidated: false, uncertain: false, submissionAttempted: false, balances: null, balanceRefresh: 'idle', publicAccount: null, activeOperation: null, withdrawalPreparation: null, recoveryRequired: false, reconciliationExhausted: false, error: '' };
   let revision = 0, disposed = false, requestedPermissions = [], recoveryAccess, connectionOperationId;
   const snapshots = new Map(), submitted = new Set();
   const chainChecks = new Map();
+  const balanceReads = new Map();
   let backgroundRefresh;
   const notify = () => onChange({ ...state });
   const context = () => {
@@ -31,7 +33,7 @@ export function createCustodySession({ client, provider, wallet, profile, onChan
     if (disposed || state.invalidated || stamp !== revision) throw new Error('연결이 변경되었습니다. 기존 작업을 다시 제출하지 마세요.');
   };
   const invalidate = () => {
-    revision++; state.invalidated = true; state.connection = null; state.balances = null; state.publicAccount = null; state.activeOperation = null;
+    revision++; state.invalidated = true; state.connection = null; state.balances = null; state.balanceRefresh = 'idle'; state.publicAccount = null; state.activeOperation = null;
     if (state.operation) {
       const { disclosureResult: _disclosure, publicArtifact: _artifact, ...publicStatus } = state.operation;
       state.operation = publicStatus;
@@ -59,7 +61,7 @@ export function createCustodySession({ client, provider, wallet, profile, onChan
         : error?.code === 4112
         ? '커스터디 응답 시간이 초과됐거나 요청 제한에 걸렸습니다. 작업창 상태를 확인하세요. 결과가 불명확한 연결·입금·서명 요청은 다시 제출하지 마세요.'
         : error?.code === 4104 ? '커스터디 작업창에서 금고를 생성하거나 잠금을 해제하고 백업을 검증하세요.'
-        : error?.code === 4105 ? '금고가 복구 제한 상태입니다. 지원하는 프로필의 새 입금은 별도 승인 후 가능하지만 기존·새 노트의 지출은 제한됩니다. 백업 검증이나 스캔만으로는 이 제한이 해제되지 않습니다. 확장 작업창에서 입금 가능 여부와 복구 차단 사유를 확인하세요.'
+        : error?.code === 4105 ? '복원한 금고의 백업을 확인하고 확장 작업창에서 다시 스캔하세요. 사용 가능한 노트는 지출할 수 있으며 알려진 미결 거래의 입력 노트는 계속 보호됩니다.'
         : error?.code === 4114 ? '커스터디의 ‘저장한 백업 확인’에서 파일과 복구 코드를 검증한 뒤 입금을 다시 요청하세요.'
         : error?.code === -32602 && !state.uncertain ? '요청 입력 형식이 올바르지 않습니다. 복구 ID나 수신 주소를 확인하고 다시 요청하세요.'
         : typeof error?.code === 'number' ? `커스터디 요청 오류 (${error.code}). 작업창과 요청 상태를 확인하세요.` : error.message;
@@ -87,6 +89,7 @@ export function createCustodySession({ client, provider, wallet, profile, onChan
   function accepted(value, kind) {
     state.uncertain = false; state.operation = { ...value, kind }; state.activeOperation = null; state.submissionAttempted = false;
     state.withdrawalPreparation = null; state.connectionUnavailable = false; state.reconciliationExhausted = false;
+    if (['deposit', 'transfer', 'withdraw'].includes(kind)) { state.balances = null; state.balanceRefresh = 'idle'; }
     if (kind === 'connect') connectionOperationId = value.operationId;
   }
   function applySnapshot(value, id) {
@@ -105,8 +108,9 @@ export function createCustodySession({ client, provider, wallet, profile, onChan
     return actor.chainActorHandle;
   };
   const amountCheck = amount => {
-    if (typeof amount !== 'string' || !/^[1-9][0-9]{0,19}$/.test(amount) || BigInt(amount) > (1n << 64n) - 1n)
-      throw new Error('최소 단위 1~18446744073709551615 사이의 정수로 입력하세요.');
+    const maximum = (1n << (profile.protocol === 'audit-field-v2' ? 128n : 64n)) - 1n;
+    if (typeof amount !== 'string' || !/^[1-9][0-9]{0,38}$/.test(amount) || BigInt(amount) > maximum)
+      throw new Error(`최소 단위 1~${maximum} 사이의 정수로 입력하세요.`);
   };
   async function authorize(kind, amount, options, check) {
     amountCheck(amount);
@@ -169,6 +173,34 @@ export function createCustodySession({ client, provider, wallet, profile, onChan
     }
     return value;
   }
+  const confirmedBalanceOperation = () => ['deposit', 'transfer', 'withdraw'].includes(state.operation?.kind) && state.operation.state === 'confirmed'
+    && !state.connection?.recoveryAccess && state.connection?.permissions.includes('balance.read') ? state.operation : null;
+  const balanceReadDue = () => {
+    const op = confirmedBalanceOperation(); if (!op) return false;
+    const previous = balanceReads.get(op.operationId);
+    return !previous || !previous.done && now() >= previous.next;
+  };
+  async function readBalances(check, automatic = false) {
+    if (!state.connection?.permissions.includes('balance.read')) throw new Error('잔액 조회 권한을 먼저 승인하세요.');
+    const op = confirmedBalanceOperation(), previous = op && balanceReads.get(op.operationId);
+    const attempt = { count: (previous?.count || 0) + 1, next: Infinity, done: true };
+    if (op) balanceReads.set(op.operationId, attempt);
+    state.balances = null; state.balanceRefresh = 'loading'; notify();
+    try {
+      const result = await client.getBalances({ ...base, ...context(), protocol: { assets: [profile.denom] } });
+      check(); state.balances = result;
+      const verified = result.syncStatus === 'current' && result.rows.some(row => row.assetDenom === profile.denom && row.verificationState === 'verified');
+      if (verified) state.balanceRefresh = 'ready';
+      else if (automatic && attempt.count < 6) {
+        attempt.done = false; attempt.next = now() + Math.min(16000, 1000 * 2 ** (attempt.count - 1));
+        state.balanceRefresh = 'waiting';
+      } else state.balanceRefresh = 'failed';
+    } catch (error) {
+      check(); state.balanceRefresh = 'failed';
+      if (!automatic || [4103, 4104].includes(error?.code)) throw error;
+    }
+  }
+  const refreshConfirmedBalance = async check => { if (balanceReadDue()) await readBalances(check, true); };
   return {
     get state() { return { ...state }; },
     connectWallet: () => run(async check => {
@@ -182,13 +214,13 @@ export function createCustodySession({ client, provider, wallet, profile, onChan
       const caps = await client.getCapabilities({ protocolVersion: '1' }); check();
       if (!depositMethods.every(method => caps.methods.includes(method))) throw new Error('커스터디 작업창에서 금고와 백업을 준비하고 선택한 로컬 체인을 신뢰·활성화하세요. 입금 RPC가 아직 활성화되지 않았습니다.');
       if (!caps.networks.some(network => network.networkId === profile.id && network.chainId === profile.caip && network.profileDigest === profile.profileDigest)) throw new Error('커스터디와 샘플의 네트워크 프로필이 다릅니다. 같은 미리보기로 다시 빌드하세요.');
-      if (fullFlow && !fullFlowMethods.every(method => caps.methods.includes(method))) throw new Error('이 호스트는 전체 흐름 RPC를 지원하지 않습니다.');
+      if (fullFlow && !fullFlowMethods.filter(method => disclosureEnabled || method !== 'clairveil_requestDisclosure').every(method => caps.methods.includes(method))) throw new Error('이 호스트는 입금·전송·출금 RPC를 지원하지 않습니다.');
       if (recoveryOperationIds.length && (recoveryOperationIds.length > 16 || recoveryOperationIds.some(id => !/^[A-Za-z0-9_-]{43}$/.test(id)))) throw new Error('작업창의 공개 작업 ID를 정확히 입력하세요.');
       if (readBalances && !caps.methods.includes('clairveil_getBalances')) throw new Error('이 호스트는 잔액 조회를 지원하지 않습니다.');
       state.capabilities = caps;
       await checkActor(check);
       requestedPermissions = recoveryOperationIds.length ? [] : ['deposit.request', ...(readBalances || fullFlow ? ['balance.read'] : []),
-        ...(fullFlow ? ['account.read', 'transfer.request', 'withdraw.request', 'disclosure.request'] : [])];
+        ...(fullFlow ? ['account.read', 'transfer.request', 'withdraw.request', ...(disclosureEnabled ? ['disclosure.request'] : [])] : [])];
       recoveryAccess = recoveryOperationIds.length ? { operationIds: [...recoveryOperationIds], methods: ['clairveil_getOperation', 'clairveil_reconcile', 'clairveil_cancelOperation'] } : undefined;
       const params = validateWalletParams('clairveil_connect', { ...base, idempotencyKey: handle(), networkId: profile.id,
         permissions: requestedPermissions, ...(recoveryAccess ? { recoveryAccess } : { chainActor: { accountId: accountId(), ...(state.actor.namespace === 'cosmos' ? { publicKeyHex: state.actor.pubKeyHex } : {}) } }), protocol: { publicAccountFields: fullFlow && !recoveryAccess ? ['shieldedAddress'] : [] } });
@@ -196,12 +228,13 @@ export function createCustodySession({ client, provider, wallet, profile, onChan
       const result = await client.connect(params);
       check(); accepted(result, 'connect');
     }),
-    refresh: () => run(refreshOperation),
+    refresh: () => run(async check => { const result = await refreshOperation(check); await refreshConfirmedBalance(check); return result; }),
     poll() {
       if (backgroundRefresh) return backgroundRefresh;
-      if (state.busy || disposed || state.invalidated || !custodyActions(state).poll) return Promise.resolve();
+      if (state.busy || disposed || state.invalidated || !custodyActions(state).poll && !balanceReadDue()) return Promise.resolve();
       backgroundRefresh = run(async check => {
-        const observed = await refreshOperation(check);
+        const observed = custodyActions(state).poll ? await refreshOperation(check) : null;
+        await refreshConfirmedBalance(check);
         const operation = selected();
         // Only an existing durable attempt can cause automatic chain inspection.
         // A queued user action takes priority; no signer or beginSubmission here.
@@ -286,12 +319,7 @@ export function createCustodySession({ client, provider, wallet, profile, onChan
       return client.submit({ operation: selected(), actor: state.actor, context: context(), idempotencyKey: handle(),
         networkProfileDigest: profile.profileDigest, chainActorAccountId: accountId() });
     }),
-    balances: () => run(async check => {
-      if (!state.connection?.permissions.includes('balance.read')) throw new Error('잔액 조회 권한을 먼저 승인하세요.');
-      state.balances = null; notify();
-      const result = await client.getBalances({ ...base, ...context(), protocol: { assets: [profile.denom] } });
-      check(); state.balances = result;
-    }),
+    balances: () => run(check => readBalances(check)),
     reconcile: () => run(async () => {
       if (!custodyActions(state).reconcile) throw new Error('제출 상태를 먼저 조회하세요.');
       return client.reconcile({ ...base, ...context(), operationId: selected().operationId, idempotencyKey: handle() });

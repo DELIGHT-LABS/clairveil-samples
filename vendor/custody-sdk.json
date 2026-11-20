@@ -1,9 +1,9 @@
 {
-  "archive": "vendor/clairveiljs-custody-0.3.1.tgz",
-  "integrity": "sha512-MB8MBfq6EL+jKzr/2wSh6XRk/Q+HEaDOHobSCdaUBz7t3oJEvlyS7TK4iRbtOsfg5H3+AijIg6PHZuFjYZn2Rw==",
+  "archive": "vendor/clairveiljs-audit-kernel-0.3.1.tgz",
+  "integrity": "sha512-S7hjrsIkWqCGaRnfOpF7TK2few04ewNX+pC4G/TFkQV2QWpWuNV5vAtHd0Wg4gQXJJI98n+Ss7vBgpi67hghAQ==",
   "source": {
-    "baseCommit": "525752c5231bc3cb3a656f0a67d2329fc02c28b0",
+    "baseCommit": "6be7c86ce8b752ac4b83cafa41f2f61051140221",
     "state": "uncommitted working tree",
-    "patchSha256": "5bb440a70fb0ce33a995a70feb266e8af13c0e0a2b18b4332697d927b9510ade"
+    "patchSha256": "7b6e98c9a440b95898ee061db3047a84a19ef7f485d4fc799b420e3bf178e6f8"
   }
 }

@@ -10,7 +10,7 @@ import {
   resolveClairveilJSDirectory
 } from "../tools/clairveiljs-worktree.mjs";
 
-async function fakeSdk(directory, version = "0.3.1") {
+async function fakeSdk(directory, version = "0.6.1") {
   await mkdir(directory, { recursive: true });
   await writeFile(resolve(directory, "package.json"), JSON.stringify({
     name: "clairveiljs",
@@ -23,7 +23,7 @@ test("ClairveilJS worktree selection is environment-driven and replaces symlinks
   try {
     const dappDirectory = resolve(root, "repo");
     const defaultSdk = resolve(root, "clairveiljs");
-    const selectedSdk = resolve(root, "clairveiljs-evm-v0.3.1");
+    const selectedSdk = resolve(root, "clairveiljs-v0.6.1");
     const dependencyPath = resolve(dappDirectory, "node_modules/clairveiljs");
     await fakeSdk(defaultSdk);
     await fakeSdk(selectedSdk);
@@ -40,7 +40,7 @@ test("ClairveilJS worktree selection is environment-driven and replaces symlinks
       await realpath(selectedSdk)
     );
     assert.equal(await realpath(dependencyPath), await realpath(selectedSdk));
-    assert.equal(JSON.parse(await readFile(resolve(dependencyPath, "package.json"))).version, "0.3.1");
+    assert.equal(JSON.parse(await readFile(resolve(dependencyPath, "package.json"))).version, "0.6.1");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -50,7 +50,7 @@ test("ClairveilJS worktree selection refuses a non-symlink dependency directory"
   const root = await mkdtemp(resolve(tmpdir(), "clairveil-web-sdk-link-"));
   try {
     const dappDirectory = resolve(root, "repo");
-    const selectedSdk = resolve(root, "clairveiljs-evm-v0.3.1");
+    const selectedSdk = resolve(root, "clairveiljs-v0.6.1");
     await fakeSdk(selectedSdk);
     await mkdir(resolve(dappDirectory, "node_modules/clairveiljs"), { recursive: true });
 

@@ -1,6 +1,6 @@
 {
   "name": "@clairveil/example-dapp",
-  "version": "0.0.0",
+  "version": "0.6.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -26,14 +26,14 @@
     "verify:release": "npm run check:dapp && npm run test:dapp && npm run check:clairveiljs && npm run test:clairveiljs && npm run test:release-contracts",
     "verify:release:integration": "npm run verify:release && npm run test:e2e:local && npm run test:e2e:evm-payable",
     "test:custody": "node --test test/custody-*.test.js test/dapp-custody.test.js",
-    "build:dapp:local": "node tools/build-dapp.mjs --local-host"
+    "build:dapp:local": "node tools/build-dapp.mjs --audit-host"
   },
   "dependencies": {
+    "@clairveil/custody-sdk": "file:vendor/clairveiljs-audit-kernel-0.3.1.tgz",
     "clairveiljs": "file:../clairveiljs",
     "ethers": "^6.16.0",
     "react": "^19.3.0",
-    "react-dom": "^19.3.0",
-    "@clairveil/custody-sdk": "file:vendor/clairveiljs-custody-0.3.1.tgz"
+    "react-dom": "^19.3.0"
   },
   "overrides": {
     "ws": "^8.20.1"

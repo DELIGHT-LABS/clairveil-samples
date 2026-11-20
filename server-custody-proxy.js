@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readBoundedBody } from './server-bounded-body.js';
@@ -9,7 +10,23 @@ const assets = { '/': 'index.html', '/index.html': 'index.html', '/styles.css': 
 const readMethods = new Set(['status', 'abci_info', 'abci_query', 'block', 'block_results', 'blockchain', 'commit', 'genesis', 'validators', 'tx', 'tx_search', 'health', 'net_info']);
 const origin = 'http://127.0.0.1:4320';
 
-export function createSamplePreviewServer({ publicDirectory = root, fetchImpl = fetch } = {}) {
+function profileEndpoints(profiles) {
+  try {
+    return Object.fromEntries(['cosmos', 'evm'].map(transport => {
+      const profile = profiles[transport];
+      if (profile.transport !== transport) throw new Error();
+      return [transport, Object.fromEntries(['rpc', 'rest'].map(kind => {
+        const value = profile[kind], url = new URL(value);
+        if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) ||
+          !url.port || url.username || url.password || value !== url.origin) throw new Error();
+        return [kind, url.origin];
+      }))];
+    }));
+  } catch { throw new Error('CUSTODY_PROXY_PROFILE_INVALID'); }
+}
+
+export function createSamplePreviewServer({ publicDirectory = root, fetchImpl = fetch, profiles } = {}) {
+  const endpoints = profileEndpoints(profiles ?? JSON.parse(readFileSync(path.join(publicDirectory, 'custody-profiles.json'), 'utf8')));
   return createServer(async (request, response) => {
     const finish = (code, body, type = 'application/json') => {
       response.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
@@ -28,20 +45,20 @@ export function createSamplePreviewServer({ publicDirectory = root, fetchImpl = 
         if (request.headers.origin !== origin || request.headers['content-type'] !== 'application/json') return finish(403, '{"error":"Same-origin JSON required"}');
         const params = JSON.parse((await readBoundedBody(request, 65536)).toString());
         if (Object.keys(params).sort().join() !== 'mode,tx_bytes' || params.mode !== 'BROADCAST_MODE_SYNC' || typeof params.tx_bytes !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(params.tx_bytes)) return finish(400, '{"error":"Invalid transaction envelope"}');
-        upstream = 'http://127.0.0.1:1317/cosmos/tx/v1beta1/txs'; body = JSON.stringify(params);
+        upstream = `${endpoints.cosmos.rest}/cosmos/tx/v1beta1/txs`; body = JSON.stringify(params);
       } else if (url.pathname.startsWith('/evm-rest/') && request.method === 'GET') {
-        upstream = `http://127.0.0.1:1417${url.pathname.slice('/evm-rest'.length)}${url.search}`;
+        upstream = `${endpoints.evm.rest}${url.pathname.slice('/evm-rest'.length)}${url.search}`;
       } else if (url.pathname.startsWith('/evm-rpc/') && request.method === 'GET' && readMethods.has(url.pathname.slice('/evm-rpc/'.length))) {
-        upstream = `http://127.0.0.1:27657${url.pathname.slice('/evm-rpc'.length)}${url.search}`;
+        upstream = `${endpoints.evm.rpc}${url.pathname.slice('/evm-rpc'.length)}${url.search}`;
       } else if (url.pathname.startsWith('/cosmos-rest/') && request.method === 'GET') {
-        upstream = `http://127.0.0.1:1317${url.pathname.slice('/cosmos-rest'.length)}${url.search}`;
+        upstream = `${endpoints.cosmos.rest}${url.pathname.slice('/cosmos-rest'.length)}${url.search}`;
       } else if (url.pathname.startsWith('/cosmos-rpc')) {
         const route = url.pathname.slice('/cosmos-rpc'.length);
-        if (request.method === 'GET' && readMethods.has(route.slice(1))) upstream = `http://127.0.0.1:26657${route}${url.search}`;
+        if (request.method === 'GET' && readMethods.has(route.slice(1))) upstream = `${endpoints.cosmos.rpc}${route}${url.search}`;
         else if (request.method === 'POST' && (route === '' || route === '/')) {
           const params = JSON.parse((await readBoundedBody(request, 65536)).toString());
           if (!readMethods.has(params.method)) return finish(403, '{"error":"Read-only RPC proxy"}');
-          upstream = 'http://127.0.0.1:26657'; body = JSON.stringify(params);
+          upstream = endpoints.cosmos.rpc; body = JSON.stringify(params);
         }
       }
       if (!upstream) return finish(404, '{"error":"Not found"}');

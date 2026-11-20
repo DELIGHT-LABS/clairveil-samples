@@ -61,7 +61,7 @@ export function createLocalCustodyBridge(page, { timeoutMs = 35000, presentation
       if (page.location.origin !== 'http://127.0.0.1:4320') return Promise.reject(new Error('Use http://127.0.0.1:4320/'));
       let payload;
       try { payload = JSON.stringify(descriptor); } catch { return Promise.reject(new Error('Invalid network registration')); }
-      if (typeof payload !== 'string' || new TextEncoder().encode(payload).length > 16384) return Promise.reject(new Error('Invalid network registration'));
+      if (typeof payload !== 'string' || new TextEncoder().encode(payload).length > 32768) return Promise.reject(new Error('Invalid network registration'));
       if (registration) return registration.payload === payload ? registration.promise : Promise.reject(new Error('Network registration already pending'));
       const id = crypto.randomUUID();
       const promise = new Promise((resolve, reject) => {

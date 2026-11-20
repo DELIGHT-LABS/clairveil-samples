@@ -92,7 +92,7 @@ function WalletSession({ custody }) {
           </div>
           {custody && <>
             <p id="custodyConnectionHelp" className="quiet">Register the selected network in custody first. Then connect Keplr or MetaMask and request a custody connection to approve this site.</p>
-            <label className="checkbox-control"><input id="custodyFullFlow" type="checkbox" defaultChecked /> Request address, balance, transfer, withdraw and disclosure permissions</label>
+            <label className="checkbox-control"><input id="custodyFullFlow" type="checkbox" defaultChecked /> Request address, balance, transfer, withdraw and supported disclosure permissions</label>
             <label className="field"><span>Recovery operation IDs (optional; inspect only)</span><input id="custodyRecoveryIds" placeholder="Public operation IDs, comma separated" /></label>
             <p id="custodyError" className="inline-warning" role="alert" hidden />
           </>}
@@ -302,7 +302,7 @@ function VeiledPanel({ custody }) {
                   <select id="noteScanEndpoint" aria-label="Note scan REST endpoint"></select>
                 </label>
                 </>}
-                <button id="scanKeplrNotes" type="button" disabled>{custody ? "Read custody balance" : "Scan"}</button>
+                <button id="scanKeplrNotes" type="button" disabled>{custody ? "Refresh private balance" : "Scan"}</button>
                 {!custody && <>
                 <button id="backupNoteCache" className="secondary-button" type="button" disabled>Backup cache</button>
                 <button id="resetRescanNotes" className="secondary-button" type="button" disabled>Reset &amp; Rescan</button>
@@ -886,7 +886,7 @@ function TransferFlowModal() {
 function CustodyOperation() {
   return <section className="balance-section" aria-live="polite">
     <h3>Custody operation</h3>
-    <p className="quiet">Enter positive integer base units, up to 18446744073709551615. Every concrete step needs custody approval and a separate chain-wallet signature.</p>
+    <p className="quiet">Enter positive integer base units within the selected network’s amount limit. Every concrete step needs custody approval and a separate chain-wallet signature.</p>
     <p id="custodyOperationState">No request</p>
     <p>Operation ID <span id="custodyOperationId">—</span></p>
     <p id="custodyActiveStep">—</p>
@@ -896,7 +896,7 @@ function CustodyOperation() {
       <button id="custodyRefresh" type="button" disabled>Refresh operation</button>
       <button id="custodyCancel" type="button" disabled>Cancel before approval</button>
     </div>
-    <p id="custodyRecoveryState" className="inline-warning" hidden>Restored vault: funding may be approved, but old and new notes remain spending-restricted. Scan completion does not clear restrictions.</p>
+    <p id="custodyRecoveryState" className="inline-warning" hidden>Restored vault: verify your backup and rescan in custody. Available notes can then be spent; notes tied to known pending transactions remain protected.</p>
     <div id="custodyRecoveryOperations" />
   </section>;
 }

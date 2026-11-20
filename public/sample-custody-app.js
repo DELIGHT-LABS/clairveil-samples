@@ -10,7 +10,7 @@ const statusLabels = { awaiting_approval: 'Custody approval pending', preparing:
   confirmed: 'Chain effects confirmed by custody', completed: 'Completed', cancelled: 'Cancelled', failed: 'Failed; inspect custody', expired: 'Expired; inspect reservations' };
 
 export function startSampleCustody({ createRuntime, browser = window, document = browser.document,
-  loadProfiles = () => fetchBoundedJson('/custody-profiles.json', { maxBytes: 16384, timeoutMs: 5000 }),
+  loadProfiles = () => fetchBoundedJson('/custody-profiles.json', { maxBytes: 65536, timeoutMs: 5000 }),
   loadServerConfig = () => fetchBoundedJson('/api/config', { maxBytes: 65536, timeoutMs: 5000 }), requestFaucet = requestSampleFaucet,
   chainActions, fetchJson = fetchBoundedJson, pollMs = 1700 } = {}) {
   const $ = id => document.getElementById(id);
@@ -20,6 +20,8 @@ export function startSampleCustody({ createRuntime, browser = window, document =
   let sendRecord = null, publicController;
   let serverConfig = null, faucetRecord = null;
   let custodyOpening = false;
+  let publicBalanceRevision = 0;
+  const refreshedOperations = new Set();
   let disclosureRevision = 0, disclosureRequest = null, disclosureLookup = null;
   let eventsPage = 0, eventsHasMore = false, eventsController = null;
   const text = (id, value) => { const node = $(id), content = value ?? '—'; if (node && node.textContent !== content) node.textContent = content; };
@@ -160,8 +162,20 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     const balances = state.balances;
     const row = balances?.rows.find(item => item.assetDenom === profile.denom);
     const verified = balances?.syncStatus === 'current' && row?.verificationState === 'verified';
-    text('myKeplrSpendable', verified ? `${row.spendableBaseUnits} ${profile.denom} · verified response snapshot` : 'Unknown — request a verified custody balance');
-    text('noteSyncState', balances ? `${balances.syncStatus} · as-of height ${balances.asOfHeight || 'unknown'} · refresh trusted scan in extension before reading` : 'Scan in custody, then read the granted balance here');
+    const updatingBalance = ['loading', 'waiting'].includes(state.balanceRefresh);
+    text('myKeplrSpendable', verified ? `${row.spendableBaseUnits} ${profile.denom}`
+      : updatingBalance ? 'Updating balance…'
+      : state.balanceRefresh === 'failed' ? 'Balance update unavailable'
+      : !state.connection ? 'Connect custody to view your balance'
+      : !state.connection.permissions.includes('balance.read') ? 'Balance access not approved' : 'Balance not loaded yet');
+    text('noteSyncState', verified ? `Verified at block ${balances.asOfHeight || '—'}`
+      : updatingBalance ? 'Custody is checking your balance after confirmation. This updates automatically.'
+      : state.balanceRefresh === 'failed' ? 'Your transaction result is unchanged. Refresh the custody scan, then retry the balance refresh.'
+      : state.connection ? 'Your balance updates automatically after a confirmed deposit, transfer or withdrawal. You can also refresh it here.' : 'Approve a custody connection to see your private balance.');
+    if (state.operation?.kind === 'deposit' && state.operation.state === 'confirmed') {
+      text('keplrDepositRecovery', verified ? 'Deposit received · balance updated'
+        : updatingBalance ? 'Deposit received · updating balance…' : 'Deposit received · balance refresh needed');
+    }
     text('myKeplrNotesList', 'Private notes and note selection stay in custody. This page receives granted aggregate balances only.');
     const result = state.operation?.kind === 'disclosure' && state.operation.state === 'completed' ? state.operation.disclosureResult : null;
     const disclosure = matchesSelection(disclosureRequest) && state.operation?.operationId === disclosureRequest.operationId
@@ -215,7 +229,7 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     if (alive && stamp === generation) render();
   }
   function selectProfile(id) {
-    runtime?.dispose(); clearInterval(timer); generation++;
+    runtime?.dispose(); clearInterval(timer); generation++; publicBalanceRevision++; refreshedOperations.clear();
     resetDisclosure({ clearTransaction: true, clearEvent: true }); resetEvents();
     runtime = null; profile = profiles[id]; localError = ''; sendRecord = null; faucetRecord = null; custodyOpening = false;
     for (const field of ['veiledTransferRecipient', 'veiledWithdrawRecipient']) $(field).value = '';
@@ -231,7 +245,15 @@ export function startSampleCustody({ createRuntime, browser = window, document =
         if (state.operation?.kind === 'deposit') {
           text('keplrDepositStage', statusLabels[state.operation.state] || state.operation.state);
           text('keplrDepositHash', state.operation.transactionHash);
-          text('keplrDepositRecovery', state.operation.state === 'confirmed' ? 'Effects confirmed; read custody balance separately' : 'Not confirmed');
+          text('keplrDepositRecovery', state.operation.state === 'confirmed' ? 'Deposit received · updating balance…' : 'Waiting for deposit confirmation');
+        }
+        if (!state.invalidated && ['deposit', 'transfer', 'withdraw'].includes(state.operation?.kind)
+          && state.operation.state === 'confirmed' && state.actor && !refreshedOperations.has(state.operation.operationId)) {
+          refreshedOperations.add(state.operation.operationId);
+          // Quiet read after a host-confirmed effect; never a wallet request.
+          void Promise.resolve().then(() => {
+            if (alive && stamp === generation && runtime && !runtime.session.state.invalidated) return readBalance(runtime);
+          }).catch(() => {});
         }
         if (state.operation?.kind === 'transfer') text('keplrTransferHash', state.activeOperation?.transactionHash || state.operation.transactionHash);
         if (state.operation?.kind === 'withdraw') {
@@ -262,13 +284,22 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     faucetRecord = readPendingRecord(faucetKey(actor));
     if ($('veiledWithdrawRecipient')) $('veiledWithdrawRecipient').value = actor.address;
     render();
+    await readBalance(r).catch(() => {});
   }
   async function readBalance(r) {
-    const stamp = generation, actor = r.session.state.actor;
-    const module = chainActions || await import('./sample-chain-actions.js');
-    const value = await module.readTransparentBalance(profile, actor, browser);
-    if (!alive || stamp !== generation || r.session.state.invalidated) return;
-    text('myClairBalance', `${value} ${profile.denom}`); text('keplrBalance', `${value} ${profile.denom}`);
+    const stamp = generation, revision = ++publicBalanceRevision, actor = r.session.state.actor, selectedProfile = profile;
+    const current = () => alive && stamp === generation && revision === publicBalanceRevision && r === runtime
+      && !r.session.state.invalidated && r.session.state.actor === actor;
+    text('myClairBalance', 'Updating balance…'); text('keplrBalance', 'Updating balance…');
+    try {
+      const module = chainActions || await import('./sample-chain-actions.js');
+      const value = await module.readTransparentBalance(selectedProfile, actor, browser);
+      if (!current()) return;
+      text('myClairBalance', `${value} ${selectedProfile.denom}`); text('keplrBalance', `${value} ${selectedProfile.denom}`);
+    } catch (cause) {
+      if (current()) { text('myClairBalance', 'Balance update unavailable · Retry'); text('keplrBalance', 'Balance update unavailable · Retry'); }
+      throw cause;
+    }
   }
   on('connectKeplr', 'click', () => invoke(connectWallet)); on('connectWallet', 'click', () => invoke(connectWallet));
   on('signSession', 'click', () => {

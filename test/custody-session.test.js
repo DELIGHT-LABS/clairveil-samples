@@ -5,7 +5,7 @@ import { custodyActions, canResetCustodySession } from '../public/custody-state.
 
 function fixture(overrides = {}) {
   const actor = { namespace: 'eip155', chainId: '0x32f', address: '0x' + '11'.repeat(20) };
-  const profile = { id: 'local', transport: 'evm', chainId: 'maroo-zerofee-2', evmChainId: '0x32f', caip: 'eip155:815', profileDigest: 'digest', denom: 'aokrw' };
+  const profile = { id: 'local', transport: 'evm', chainId: 'maroo-zerofee-2', evmChainId: '0x32f', caip: 'eip155:815', profileDigest: 'digest', denom: 'aokrw', ...overrides.profile };
   const listeners = new Set(), calls = [];
   const provider = { onInvalidation(fn) { listeners.add(fn); return () => listeners.delete(fn); }, invalidate() { for (const fn of listeners) fn(); } };
   const connection = { permissions: ['deposit.request'], chainActors: [{ accountId: `${profile.caip}:${actor.address}`, chainActorHandle: 'C'.repeat(42) + 'A' }], sessionHandle: 'S'.repeat(42) + 'A', accountHandle: 'A'.repeat(43), networkHandle: 'N'.repeat(42) + 'A' };
@@ -314,9 +314,9 @@ test('4105 explains restored-vault restrictions without retrying or invoking the
     submit: async () => { submissions++; }
   } });
   await f.connect(); await assert.rejects(f.session.deposit('7'));
-  assert.match(f.session.state.error, /복구 제한/);
-  assert.match(f.session.state.error, /지원하는 프로필의 새 입금은 별도 승인 후 가능/);
-  assert.match(f.session.state.error, /백업 검증이나 스캔만으로는 이 제한이 해제되지 않습니다/);
+  assert.match(f.session.state.error, /백업을 확인.*다시 스캔/);
+  assert.match(f.session.state.error, /사용 가능한 노트는 지출/);
+  assert.match(f.session.state.error, /미결 거래의 입력 노트는 계속 보호/);
   await assert.rejects(f.session.deposit('7')); await assert.rejects(f.session.submit());
   assert.equal(preparations, 1); assert.equal(submissions, 0);
 });
@@ -350,6 +350,63 @@ test('UI actions and command admission agree across deposit preparation, signing
 });
 
 
+for (const kind of ['deposit', 'transfer', 'withdraw']) test(`${kind} confirmation refreshes granted balances, retries incomplete snapshots and never resubmits`, async () => {
+  let clock = 0, reads = 0;
+  const f = fullFixture({ now: () => clock }); await f.connectFull(); await f.session.publicAccount();
+  f.client.getBalances = async () => {
+    reads++;
+    return reads === 1 ? { syncStatus: 'syncing', rows: [{ assetDenom: 'aokrw', verificationState: 'unknown' }] }
+      : { syncStatus: 'current', asOfHeight: '12', rows: [{ assetDenom: 'aokrw', verificationState: 'verified', spendableBaseUnits: '7', reservedBaseUnits: '0' }] };
+  };
+  await f.session[kind]('7');
+  f.setOperation({ operationId: kind, kind, state: 'confirmed', statusRevision: '3' });
+  await f.session.poll();
+  assert.equal(reads, 1);
+  assert.equal(f.session.state.balanceRefresh, 'waiting');
+  await f.session.poll(); assert.equal(reads, 1, 'no immediate retry loop');
+  clock = 2000; await f.session.poll();
+  assert.equal(reads, 2);
+  assert.equal(f.session.state.balanceRefresh, 'ready');
+  assert.equal(f.session.state.balances.rows[0].spendableBaseUnits, '7');
+  clock = 60000; await f.session.poll(); await f.session.refresh();
+  assert.equal(reads, 2, 'one completed refresh per operation');
+  assert.equal(f.calls.filter(([method]) => method === kind).length, 1);
+  assert.equal(f.calls.some(([method]) => ['submit', 'reconcile'].includes(method)), false);
+});
+
+for (const kind of ['deposit', 'transfer', 'withdraw']) test(`${kind} automatic balances preserve confirmation on read failure and fence late replies`, async () => {
+  const f = fullFixture(); await f.connectFull(); await f.session.publicAccount();
+  f.client.getBalances = async () => { throw new Error('Synthetic balance outage'); };
+  await f.session[kind]('7'); f.setOperation({ operationId: kind, kind, state: 'confirmed' });
+  await f.session.poll();
+  assert.equal(f.session.state.operation.state, 'confirmed');
+  assert.equal(f.session.state.balanceRefresh, 'failed');
+  assert.equal(f.session.state.balances, null);
+  let release;
+  f.client.getBalances = () => new Promise(resolve => { release = resolve; });
+  const reading = f.session.balances();
+  await new Promise(resolve => setImmediate(resolve));
+  f.provider.invalidate();
+  release({ syncStatus: 'current', rows: [{ assetDenom: 'aokrw', verificationState: 'verified', spendableBaseUnits: '7' }] });
+  await assert.rejects(reading);
+  assert.equal(f.session.state.balances, null);
+  assert.equal(f.session.state.invalidated, true);
+});
+
+for (const kind of ['deposit', 'transfer', 'withdraw']) test(`${kind} automatic balance refresh stays bounded and requires the approved permission`, async () => {
+  let clock = 0, reads = 0;
+  const f = fullFixture({ now: () => clock }); await f.connectFull(); await f.session.publicAccount();
+  f.connection.permissions = f.connection.permissions.filter(value => value !== 'balance.read');
+  f.client.getBalances = async () => { reads++; return { syncStatus: 'not_synced', rows: [{ assetDenom: 'aokrw', verificationState: 'unknown' }] }; };
+  await f.session[kind]('7'); f.setOperation({ operationId: kind, kind, state: 'confirmed' });
+  await f.session.poll(); assert.equal(reads, 0);
+  f.connection.permissions.push('balance.read');
+  for (let i = 0; i < 15; i++) { clock += 60000; await f.session.poll(); }
+  assert.equal(reads, 6);
+  assert.equal(f.session.state.balanceRefresh, 'failed');
+  assert.equal(f.session.state.operation.state, 'confirmed');
+});
+
 test('balance permission is explicit, capability-gated and clears stale data on failure', async () => {
   const f = fixture(); await f.session.connectWallet();
   await assert.rejects(f.session.connectCustody({ readBalances: true }), /잔액 조회/);
@@ -363,8 +420,8 @@ test('balance permission is explicit, capability-gated and clears stale data on 
   await assert.rejects(f.session.balances()); assert.equal(f.session.state.balances, null);
 });
 
-function fullFixture() {
-  const f = fixture();
+function fullFixture(overrides = {}) {
+  const f = fixture(overrides);
   f.client.getCapabilities = async () => ({ methods: [...depositMethods, ...fullFlowMethods], networks: [{ networkId: 'local', chainId: 'eip155:815', profileDigest: 'digest' }] });
   f.client.connect = async params => { f.connection.permissions = params.permissions; f.connection.recoveryAccess = params.recoveryAccess; if (params.recoveryAccess) f.connection.chainActors = []; f.calls.push(['connect', params]); return { operationId: 'connect', state: 'awaiting_approval' }; };
   f.client.getPublicAccount = async () => ({ protocol: { shieldedAddress: 'clairs1qqqqqqqq' } });
@@ -422,6 +479,26 @@ test('transfer helper and final child each require one explicit submission; pare
   child = 'final'; revision = '3'; phase = 'awaiting_chain_signature'; await f.session.refresh();
   await f.session.submit(); await assert.rejects(f.session.submit());
   assert.deepEqual(f.calls.filter(([method]) => method === 'submit').map(([, params]) => params.operation.operationId), ['helper', 'final']);
+});
+
+test('automatic transfer balances wait for the parent and exclude recovery-only sessions', async () => {
+  const f = fullFixture(); await f.connectFull(); await f.session.publicAccount(); await f.session.transfer('7');
+  let reads = 0, phase = 'preparing', revision = '1';
+  f.client.getBalances = async () => {
+    reads++;
+    return { syncStatus: 'current', rows: [{ assetDenom: 'aokrw', verificationState: 'verified', spendableBaseUnits: '0', reservedBaseUnits: '0' }] };
+  };
+  f.client.getOperation = async ({ operationId }) => operationId === 'transfer'
+    ? { operationId, kind: 'transfer', state: phase, statusRevision: revision, steps: [{ operationId: 'child', stepKind: 'final_transfer', state: 'confirmed' }] }
+    : { operationId, parentOperationId: 'transfer', kind: 'final_transfer', state: 'confirmed', statusRevision: revision };
+  await f.session.refresh(); assert.equal(reads, 0, 'a confirmed child does not complete the parent');
+  phase = 'confirmed'; revision = '2'; f.connection.recoveryAccess = { operationIds: ['transfer', 'child'], methods: ['clairveil_getOperation'] };
+  await f.session.refresh(); assert.equal(reads, 0, 'recovery inspection cannot start balance reads');
+  delete f.connection.recoveryAccess;
+  await f.session.refresh(); assert.equal(reads, 1);
+  assert.equal(f.session.state.balanceRefresh, 'ready', 'verified zero is a valid post-withdrawal/transfer balance');
+  revision = '3'; await f.session.refresh(); assert.equal(reads, 1);
+  assert.equal(f.calls.some(([method]) => ['submit', 'reconcile'].includes(method)), false);
 });
 
 test('older revisions and mismatched operation replies cannot regress or authorize submission', async () => {
@@ -485,6 +562,26 @@ test('privacy requests accept protocol uint64 amounts without rounding or previe
       assert.equal(f.session.state.uncertain, false);
     }
     assert.equal(f.calls.some(([kind]) => kind === method), false);
+  }
+});
+
+test('V2 negotiates deposit/transfer/withdraw without disclosure RPC and preserves uint128 amounts', async () => {
+  for (const method of ['deposit', 'transfer', 'withdraw']) {
+    const f = fullFixture({ profile: { protocol: 'audit-field-v2', disclosure: false } });
+    f.client.getCapabilities = async () => ({ methods: [...depositMethods, ...fullFlowMethods.filter(v => v !== 'clairveil_requestDisclosure')], networks: [{ networkId: 'local', chainId: 'eip155:815', profileDigest: 'digest' }] });
+    await f.connectFull(); await f.session.publicAccount();
+    assert(!f.connection.permissions.includes('disclosure.request'));
+    for (const amount of ['340282366920938463463374607431768211456', '01', '1e20']) await assert.rejects(f.session[method](amount), /정수/);
+    const maximum = '340282366920938463463374607431768211455';
+    await f.session[method](maximum); assert.equal(f.calls.at(-1)[1].protocol.amountBaseUnits, maximum);
+  }
+});
+
+test('V2 requests disclosure only when the approved network descriptor enables it', async () => {
+  for (const enabled of [false, true]) {
+    const f = fullFixture({ profile: { protocol: 'audit-field-v2', registration: { disclosure: enabled } } });
+    await f.connectFull();
+    assert.equal(f.calls[0][1].permissions.includes('disclosure.request'), enabled);
   }
 });
 

@@ -4,9 +4,14 @@ import { once } from 'node:events';
 import { request } from 'node:http';
 import { createSamplePreviewServer } from '../server-custody-proxy.js';
 
-async function fixture(t, respond = () => new Response('{"ok":true}')) {
+const profiles = () => ({
+  cosmos: { transport: 'cosmos', rpc: 'http://127.0.0.1:26657', rest: 'http://127.0.0.1:1317' },
+  evm: { transport: 'evm', rpc: 'http://127.0.0.1:27657', rest: 'http://127.0.0.1:1417' }
+});
+
+async function fixture(t, respond = () => new Response('{"ok":true}'), selectedProfiles = profiles()) {
   const calls = [];
-  const server = createSamplePreviewServer({ fetchImpl: async (...args) => { calls.push(args); return respond(...args); } });
+  const server = createSamplePreviewServer({ profiles: selectedProfiles, fetchImpl: async (...args) => { calls.push(args); return respond(...args); } });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
   function send(path, { method = 'GET', body, headers = {} } = {}) {
@@ -18,6 +23,34 @@ async function fixture(t, respond = () => new Response('{"ok":true}')) {
   }
   return { send, calls };
 }
+
+test('all proxy reads and the one-shot Cosmos broadcast use the selected deployment endpoints', async t => {
+  const selected = profiles();
+  selected.cosmos.rpc = 'http://127.0.0.1:55941'; selected.cosmos.rest = 'http://127.0.0.1:55942';
+  selected.evm.rpc = 'http://127.0.0.1:55951'; selected.evm.rest = 'http://127.0.0.1:55952';
+  const f = await fixture(t, undefined, selected);
+  selected.cosmos.rpc = 'http://127.0.0.1:26657';
+  for (const route of ['/cosmos-rpc/status', '/cosmos-rest/cosmos/base/tendermint/v1beta1/node_info', '/evm-rpc/status', '/evm-rest/cosmos/base/tendermint/v1beta1/node_info']) {
+    assert.equal((await f.send(route)).status, 200);
+  }
+  assert.equal((await f.send('/cosmos-rpc', { method: 'POST', body: JSON.stringify({ method: 'status' }) })).status, 200);
+  assert.equal((await f.send('/custody-broadcast', { method: 'POST', body: JSON.stringify({ tx_bytes: 'AQID', mode: 'BROADCAST_MODE_SYNC' }),
+    headers: { origin: 'http://127.0.0.1:4320', 'content-type': 'application/json' } })).status, 200);
+  assert.deepEqual(f.calls.map(([url]) => url), [
+    'http://127.0.0.1:55941/status', 'http://127.0.0.1:55942/cosmos/base/tendermint/v1beta1/node_info',
+    'http://127.0.0.1:55951/status', 'http://127.0.0.1:55952/cosmos/base/tendermint/v1beta1/node_info',
+    'http://127.0.0.1:55941', 'http://127.0.0.1:55942/cosmos/tx/v1beta1/txs'
+  ]);
+});
+
+test('missing or non-loopback profile endpoints fail before a proxy can start', () => {
+  for (const endpoint of [undefined, 'https://example.com', 'http://localhost:1317', 'http://127.0.0.1:1317/path',
+    'http://user:password@127.0.0.1:1317', 'http://127.0.0.1:1317?route=other', 'http://127.0.0.1:99999']) {
+    const selected = profiles(); selected.cosmos.rest = endpoint;
+    assert.throws(() => createSamplePreviewServer({ profiles: selected }), /CUSTODY_PROXY_PROFILE_INVALID/);
+  }
+  assert.throws(() => createSamplePreviewServer({ profiles: {} }), /CUSTODY_PROXY_PROFILE_INVALID/);
+});
 
 test('main sample serves its existing HTML and rejects unrelated files and hostile Host', async t => {
   const f = await fixture(t);

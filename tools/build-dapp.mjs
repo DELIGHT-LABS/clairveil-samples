@@ -7,6 +7,58 @@ import { custodySdkAliases, verifySampleCustodySdk } from './custody-sdk.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const custody = path.resolve(root, process.env.CLAIRVEIL_CUSTODY_DIR || '../clairveil-custody');
+export async function readAuditHostEvidence({
+  custodyDirectory = custody,
+  selectionFile = path.join(root, '.custody-build/audit-host.json'),
+  environment = process.env
+} = {}) {
+  let directory = environment.CLAIRVEIL_AUDIT_HOST_DIR;
+  let selection;
+  if (!directory) {
+    let bytes;
+    try { bytes = await readFile(selectionFile); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (bytes) {
+      try { selection = JSON.parse(bytes); }
+      catch { throw new Error('CUSTODY_HOST_SELECTION_INVALID'); }
+      if (!selection || Array.isArray(selection) || Object.keys(selection).sort().join(',') !== 'buildSha256,directory,version'
+        || selection.version !== 1 || typeof selection.directory !== 'string' || !selection.directory.trim()
+        || selection.directory !== selection.directory.trim() || typeof selection.buildSha256 !== 'string'
+        || !/^[0-9a-f]{64}$/.test(selection.buildSha256)) throw new Error('CUSTODY_HOST_SELECTION_INVALID');
+      directory = selection.directory;
+    }
+  }
+  const source = path.resolve(custodyDirectory, directory || '.spike-build/audit-field-host');
+  const bytes = await readFile(path.join(source, 'build-evidence.json'));
+  if (selection && createHash('sha256').update(bytes).digest('hex') !== selection.buildSha256) {
+    throw new Error('CUSTODY_HOST_SELECTION_CHANGED');
+  }
+  return { source, evidence: JSON.parse(bytes), ...(selection ? { selectionFile } : {}) };
+}
+
+async function verifyAuditHost(samplePin) {
+  const { source, evidence, selectionFile } = await readAuditHostEvidence();
+  if (evidence.candidate !== 'audit-field-host-v2' || evidence.sdk.integrity !== samplePin.integrity
+    || JSON.stringify(evidence.sdkSource) !== JSON.stringify(samplePin.source)) throw new Error('AUDIT_HOST_SDK_MISMATCH');
+  const pin = JSON.parse(await readFile(path.join(custody, 'tests/custody/sdk-package.json')));
+  if (pin.integrity !== samplePin.integrity || JSON.stringify(pin.source) !== JSON.stringify(samplePin.source)
+    || createHash('sha256').update(await readFile(path.resolve(custody, pin.patch))).digest('hex') !== pin.source.patchSha256) throw new Error('CUSTODY_SDK_SOURCE_CHANGED');
+  const verifierPath = path.join(custody, 'scripts/integration-artifact.mjs');
+  const { verifyIntegrationSdk } = await import(pathToFileURL(verifierPath));
+  const verified = await verifyIntegrationSdk({ tarball: path.resolve(custody, pin.tarball), integrity: pin.integrity, consumer: path.resolve(custody, pin.consumer) });
+  if (verified.consumerLockSha256 !== evidence.consumerLockSha256) throw new Error('CUSTODY_CONSUMER_LOCK_CHANGED');
+  for (const [name, expected] of Object.entries(evidence.files)) {
+    if (path.isAbsolute(name) || name.split('/').includes('..') || createHash('sha256').update(await readFile(path.join(source, name))).digest('hex') !== expected) throw new Error('CUSTODY_BUILD_CHANGED');
+  }
+  const saved = JSON.parse(await readFile(path.join(source, 'profiles.json'))), profiles = {};
+  for (const transport of ['cosmos', 'evm']) {
+    const entry = saved[transport];
+    if (entry?.profile?.version !== 'audit-field-spend-v2' || entry.network?.protocol !== 'audit-field-v2'
+      || entry.registration?.version !== 'clairveil-audit-network-v2' || entry.network.transport !== transport) throw new Error('AUDIT_NETWORK_PROFILE_REQUIRED');
+    profiles[transport] = entry.network;
+  }
+  return { profiles: JSON.stringify(profiles, null, 2), evidence, source, verifierPath, selectionFile, kind: 'audit-field-host-v2' };
+}
 async function verifyLocalHost(samplePin) {
   const source = path.join(custody, '.spike-build/cc007-host');
   const evidence = JSON.parse(await readFile(path.join(source, 'build-evidence.json')));
@@ -47,9 +99,10 @@ async function verifyLocalHost(samplePin) {
   return { profiles, evidence, source, verifierPath, hostVerifierPath };
 }
 
-export async function buildDapp({ outputDirectory = path.join(root, 'public'), localHost = false } = {}) {
+export async function buildDapp({ outputDirectory = path.join(root, 'public'), localHost = false, auditHost = false } = {}) {
   const pin = await verifySampleCustodySdk();
-  const host = localHost ? await verifyLocalHost(pin) : null;
+  if (localHost && auditHost) throw new Error('SELECT_ONE_CUSTODY_HOST');
+  const host = auditHost ? await verifyAuditHost(pin) : localHost ? await verifyLocalHost(pin) : null;
   const output = outputDirectory;
   await mkdir(output, { recursive: true });
   const alias = await custodySdkAliases();
@@ -61,7 +114,7 @@ export async function buildDapp({ outputDirectory = path.join(root, 'public'), l
   if (host) await writeFile(path.join(output, 'custody-profiles.json'), host.profiles);
   for (const name of ['index.html', 'styles.css']) await copyFile(path.join(root, 'public', name), path.join(output, name));
   const inputHashes = {};
-  for (const file of host ? [host.verifierPath, host.hostVerifierPath] : []) inputHashes[path.relative(root, file)] = createHash('sha256').update(await readFile(file)).digest('hex');
+  for (const file of host ? [host.verifierPath, host.hostVerifierPath, host.selectionFile].filter(Boolean) : []) inputHashes[path.relative(root, file)] = createHash('sha256').update(await readFile(file)).digest('hex');
   for (const name of [...inputs, 'tools/build-dapp.mjs', 'tools/custody-sdk.mjs', 'vendor/custody-sdk.json', pin.archive, 'server-custody-proxy.js', 'server.js', 'public/index.html', 'public/styles.css', 'package.json', 'package-lock.json']) {
     inputHashes[name] = createHash('sha256').update(await readFile(path.resolve(root, name))).digest('hex');
   }
@@ -70,11 +123,11 @@ export async function buildDapp({ outputDirectory = path.join(root, 'public'), l
     files[name] = createHash('sha256').update(await readFile(path.join(output, name))).digest('hex');
   }
   if (host) await writeFile(path.join(output, 'custody-build.json'), JSON.stringify({
-    host: 'CC-007', hostBuildSha256: createHash('sha256').update(await readFile(path.join(host.source, 'build-evidence.json'))).digest('hex'), node: process.version, inputHashes, sdk: host.evidence.sdk, sdkSource: pin.source, sourceBuild: host.evidence.files, files, inputs
+    host: host.kind ?? 'CC-007', hostBuildSha256: createHash('sha256').update(await readFile(path.join(host.source, 'build-evidence.json'))).digest('hex'), node: process.version, inputHashes, sdk: host.evidence.sdk, sdkSource: pin.source, sourceBuild: host.evidence.files, files, inputs
   }, null, 2));
   return { inputs, files };
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await buildDapp({ localHost: process.argv.includes('--local-host') });
+  await buildDapp({ localHost: process.argv.includes('--local-host'), auditHost: process.argv.includes('--audit-host') });
   console.log('Default sample app built with the pinned custody SDK; no page privacy kernel or legacy controller.');
 }
