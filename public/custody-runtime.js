@@ -26,7 +26,7 @@ export function createCustodyRuntime({ profile, onChange, browser = window }) {
       await session.connectWallet();
       if (disposed) return;
       cleanWalletEvents();
-      cleanWalletEvents = watchCustodyWallet(browser, () => session.invalidate());
+      cleanWalletEvents = watchCustodyWallet(browser, () => session.invalidate(), profile.transport);
     },
     dispose() {
       if (disposed) return;

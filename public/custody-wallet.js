@@ -1,4 +1,5 @@
 import { createKeplrChainWalletAdapter, createEip1193ChainWalletAdapter } from 'clairveiljs/chain-wallet';
+import { selectMetaMaskProvider, connectedMetaMaskProvider } from './metamask-provider.js';
 
 function cosmosChainInfo(profile, origin) {
   // Pinned cc002-local-1 bank metadata: 1 CLAIR = 10^18 uclair.
@@ -30,13 +31,21 @@ export function createCustodyWallet(profile, page = window) {
         await page.keplr.experimentalSuggestChain(cosmosChainInfo(profile, page.location.origin));
         adapter = createKeplrChainWalletAdapter({ keplr: page.keplr, chainId: profile.chainId, accountPrefix: profile.prefix });
       } else {
-        if (!page.ethereum) throw new Error('이 브라우저 프로필에 MetaMask를 설치하세요.');
-        await page.ethereum.request({ method: 'wallet_addEthereumChain', params: [{
-          chainId: profile.evmChainId, chainName: 'CC004 Local EVM',
-          nativeCurrency: { name: 'Local test', symbol: 'TEST', decimals: 18 }, rpcUrls: [profile.evmRpc]
-        }] });
-        await page.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: profile.evmChainId }] });
-        adapter = createEip1193ChainWalletAdapter({ provider: page.ethereum, chainId: profile.evmChainId });
+        const provider = await selectMetaMaskProvider(page);
+        const currentChain = await provider.request({ method: 'eth_chainId' });
+        if (BigInt(currentChain) !== BigInt(profile.evmChainId)) {
+          const switchChain = () => provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: profile.evmChainId }] });
+          try { await switchChain(); }
+          catch (error) {
+            if (error?.code !== 4902) throw error;
+            await provider.request({ method: 'wallet_addEthereumChain', params: [{
+              chainId: profile.evmChainId, chainName: 'CC004 Local EVM',
+              nativeCurrency: { name: 'Local test', symbol: 'TEST', decimals: 18 }, rpcUrls: [profile.evmRpc]
+            }] });
+            await switchChain();
+          }
+        }
+        adapter = createEip1193ChainWalletAdapter({ provider, chainId: profile.evmChainId });
       }
       return adapter.connect();
     },
@@ -46,14 +55,15 @@ export function createCustodyWallet(profile, page = window) {
   };
 }
 
-export function watchCustodyWallet(page, invalidate) {
-  page.addEventListener('keplr_keystorechange', invalidate);
-  page.ethereum?.on?.('accountsChanged', invalidate);
-  page.ethereum?.on?.('chainChanged', invalidate);
+export function watchCustodyWallet(page, invalidate, transport = 'cosmos') {
+  const provider = transport === 'evm' ? connectedMetaMaskProvider(page) : undefined;
+  if (transport === 'cosmos') page.addEventListener('keplr_keystorechange', invalidate);
+  provider?.on?.('accountsChanged', invalidate);
+  provider?.on?.('chainChanged', invalidate);
   return () => {
     page.removeEventListener('keplr_keystorechange', invalidate);
-    page.ethereum?.removeListener?.('accountsChanged', invalidate);
-    page.ethereum?.removeListener?.('chainChanged', invalidate);
+    provider?.removeListener?.('accountsChanged', invalidate);
+    provider?.removeListener?.('chainChanged', invalidate);
   };
 }
 

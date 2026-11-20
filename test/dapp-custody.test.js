@@ -110,7 +110,8 @@ test('default profile loader accepts V2-sized descriptors and still rejects over
 
 for (const kind of ['deposit', 'transfer', 'withdraw']) test(`${kind} confirmation updates both balances without another button or custody presentation`, async t => {
   let publicReads = 0, privateReads = 0, publicBalance = '1000';
-  const f = await mount(t, { chainActions: { readTransparentBalance: async () => { publicReads++; return publicBalance; } } });
+  const balanceRequests = [];
+  const f = await mount(t, { chainActions: { readTransparentBalance: async (...args) => { publicReads++; balanceRequests.push(args[3]); return publicBalance; } } });
   await f.connect();
   assert.equal(f.$('myClairBalance').textContent, '1000 uclair');
   f.app.runtime.client.getBalances = async () => {
@@ -125,6 +126,7 @@ for (const kind of ['deposit', 'transfer', 'withdraw']) test(`${kind} confirmati
   await f.app.runtime.session.poll(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.$('myClairBalance').textContent, `${publicBalance} uclair`);
   assert.equal(f.$('keplrBalance').textContent, `${publicBalance} uclair`);
+  assert.deepEqual(balanceRequests.at(-1), { confirmedTransactionHash: 'a'.repeat(64) });
   assert.match(f.$('myKeplrSpendable').textContent, /^1 uclair/);
   assert.doesNotMatch(f.$('noteSyncState').textContent, /refresh trusted scan|Unknown/);
   if (kind === 'deposit') assert.match(f.$('keplrDepositRecovery').textContent, /updated/i);
@@ -132,6 +134,18 @@ for (const kind of ['deposit', 'transfer', 'withdraw']) test(`${kind} confirmati
   await f.app.runtime.session.refresh(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(publicReads, 2);
   assert.equal(privateReads, 1);
+});
+
+test('a confirmed transfer anchors the ordinary balance to its final child transaction', async t => {
+  const requests = [];
+  const f = await mount(t, { chainActions: { readTransparentBalance: async (...args) => { requests.push(args[3]); return '998'; } } });
+  await f.connect();
+  f.app.runtime.notify({ ...f.app.runtime.session.state,
+    operation: { operationId: 'parent', kind: 'transfer', state: 'confirmed' },
+    activeOperation: { operationId: 'final', kind: 'final_transfer', state: 'confirmed', transactionHash: `0x${'ab'.repeat(32)}` }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests.at(-1), { confirmedTransactionHash: `0x${'ab'.repeat(32)}` });
 });
 
 test('a late automatic ordinary balance cannot repopulate an invalidated session', async t => {
@@ -994,12 +1008,13 @@ test('invalid addresses, preflight failures and explicit wallet rejection leave 
     const shared = sharedBrowserState(), f = await mount(t, { ...shared, chainActions: m });
     await connectEvm(f);
     let sends = 0;
-    f.dom.window.ethereum = { request: async ({ method }) => {
+    f.dom.window.ethereum = { isMetaMask: true, request: async ({ method }) => {
       if (failure === 'preflight') throw new Error('Read RPC unavailable');
       if (method === 'eth_chainId') return '0x32f';
       if (method === 'eth_accounts') return ['synthetic-wallet'];
       sends++; throw Object.assign(new Error('User rejected'), { code: 4001 });
     } };
+    await m.selectMetaMaskProvider(f.dom.window);
     if (failure === 'address') f.$('keplrSendRecipient').value = 'invalid-recipient';
     await f.click('sendFromKeplr');
     assert.equal(sends, failure === 'rejected' ? 1 : 0);
@@ -1015,12 +1030,13 @@ test('a lost wallet broadcast reply stays blocked across reloads', async t => {
   const m = await chainModule(t), shared = sharedBrowserState();
   const f = await mount(t, { ...shared, chainActions: m }); await connectEvm(f);
   const key = 'clairveil:public-send:eip155:815:synthetic-wallet';
-  f.dom.window.ethereum = { request: async ({ method }) => {
+  f.dom.window.ethereum = { isMetaMask: true, request: async ({ method }) => {
     if (method === 'eth_chainId') return '0x32f';
     if (method === 'eth_accounts') return ['synthetic-wallet'];
     assert.deepEqual(JSON.parse(shared.storage.getItem(key)), { status: 'unknown' }, 'persist before wallet dispatch');
     throw new Error('Lost provider reply');
   } };
+  await m.selectMetaMaskProvider(f.dom.window);
   await f.click('sendFromKeplr');
   assert.equal(f.$('sendFromKeplr').disabled, true);
   const reloaded = await mount(t, shared); await connectEvm(reloaded);
@@ -1164,7 +1180,7 @@ async function chainModule(t) {
   const temporary = await mkdtemp(path.join(root, '.react-test-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));
   const outfile = path.join(temporary, 'chain.mjs');
-  await build({ stdin: { contents: `export { sendTransparent } from './public/sample-chain-actions.js'; export { broadcastCustodyCosmos } from './public/custody-wallet.js'; export { TxRaw, TxBody, AuthInfo } from 'cosmjs-types/cosmos/tx/v1beta1/tx.js'; export { MsgSend } from 'cosmjs-types/cosmos/bank/v1beta1/tx.js'; export { toBech32 } from '@cosmjs/encoding';`, resolveDir: root },
+  await build({ stdin: { contents: `export { selectMetaMaskProvider } from './public/metamask-provider.js'; export { sendTransparent } from './public/sample-chain-actions.js'; export { broadcastCustodyCosmos } from './public/custody-wallet.js'; export { TxRaw, TxBody, AuthInfo } from 'cosmjs-types/cosmos/tx/v1beta1/tx.js'; export { MsgSend } from 'cosmjs-types/cosmos/bank/v1beta1/tx.js'; export { toBech32 } from '@cosmjs/encoding';`, resolveDir: root },
     outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', alias: await custodySdkAliases() });
   return import(pathToFileURL(outfile));
 }

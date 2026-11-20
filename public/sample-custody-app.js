@@ -3,6 +3,7 @@ import { fetchBoundedJson } from './bounded-json-fetch.js';
 import { normalizeDisclosureHash, resolveDisclosureTransactionHash } from './sample-event-disclosure.js';
 import { faucetMatchesProfile, requestSampleFaucet } from './sample-faucet.js';
 import { createLocalSignerPanel } from './sample-local-signers.js';
+import { connectedMetaMaskProvider } from './metamask-provider.js';
 
 const statusLabels = { awaiting_approval: 'Custody approval pending', preparing: 'Preparing proof in custody',
   awaiting_chain_signature: 'Ready for explicit chain-wallet signature', submitted: 'Submitted; chain confirmation pending',
@@ -250,9 +251,10 @@ export function startSampleCustody({ createRuntime, browser = window, document =
         if (!state.invalidated && ['deposit', 'transfer', 'withdraw'].includes(state.operation?.kind)
           && state.operation.state === 'confirmed' && state.actor && !refreshedOperations.has(state.operation.operationId)) {
           refreshedOperations.add(state.operation.operationId);
+          const confirmedTransactionHash = state.operation.transactionHash || state.activeOperation?.transactionHash;
           // Quiet read after a host-confirmed effect; never a wallet request.
           void Promise.resolve().then(() => {
-            if (alive && stamp === generation && runtime && !runtime.session.state.invalidated) return readBalance(runtime);
+            if (alive && stamp === generation && runtime && !runtime.session.state.invalidated) return readBalance(runtime, { confirmedTransactionHash });
           }).catch(() => {});
         }
         if (state.operation?.kind === 'transfer') text('keplrTransferHash', state.activeOperation?.transactionHash || state.operation.transactionHash);
@@ -286,14 +288,14 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     render();
     await readBalance(r).catch(() => {});
   }
-  async function readBalance(r) {
+  async function readBalance(r, options = {}) {
     const stamp = generation, revision = ++publicBalanceRevision, actor = r.session.state.actor, selectedProfile = profile;
     const current = () => alive && stamp === generation && revision === publicBalanceRevision && r === runtime
       && !r.session.state.invalidated && r.session.state.actor === actor;
     text('myClairBalance', 'Updating balance…'); text('keplrBalance', 'Updating balance…');
     try {
       const module = chainActions || await import('./sample-chain-actions.js');
-      const value = await module.readTransparentBalance(selectedProfile, actor, browser);
+      const value = await module.readTransparentBalance(selectedProfile, actor, browser, options);
       if (!current()) return;
       text('myClairBalance', `${value} ${selectedProfile.denom}`); text('keplrBalance', `${value} ${selectedProfile.denom}`);
     } catch (cause) {
@@ -468,7 +470,7 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     const record = faucetRecord;
     let settled = false, successful = false;
     if (profile.transport === 'evm') {
-      const receipt = await browser.ethereum.request({ method: 'eth_getTransactionReceipt', params: [record.hash] });
+      const receipt = await connectedMetaMaskProvider(browser).request({ method: 'eth_getTransactionReceipt', params: [record.hash] });
       settled = receipt?.transactionHash?.toLowerCase() === record.hash.toLowerCase() && ['0x0', '0x1'].includes(receipt.status);
       successful = receipt?.status === '0x1';
     } else {
@@ -521,7 +523,7 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     if (!record?.hash) return;
     let settled;
     if (profile.transport === 'evm') {
-      const receipt = await browser.ethereum.request({ method: 'eth_getTransactionReceipt', params: [record.hash] });
+      const receipt = await connectedMetaMaskProvider(browser).request({ method: 'eth_getTransactionReceipt', params: [record.hash] });
       settled = receipt && ['0x0', '0x1'].includes(receipt.status);
     } else {
       const result = await fetchJson(`/cosmos-rest/cosmos/tx/v1beta1/txs/${encodeURIComponent(record.hash)}`, { maxBytes: 2097152, timeoutMs: 10000 });
