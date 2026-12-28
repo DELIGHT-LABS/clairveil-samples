@@ -128,7 +128,7 @@ test("the installed browser SDK signs and derives the marood address for both EV
     const client = createClairveilBrowserDappClient({ profile });
     assert.equal(typeof client.signEvmPrivacyRoot, "function");
     const { vectors: [vector] } = JSON.parse(await readFile(
-      new URL("../node_modules/clairveiljs/fixtures/maroo-derivation-v1.json", import.meta.url), "utf8"
+      new URL("../node_modules/clairveiljs/test/fixtures/evm-derivation-v1.json", import.meta.url), "utf8"
     ));
     const expected = vector.modes.find(mode => mode.derivation === "personal-sign-v1");
     const calls = [];

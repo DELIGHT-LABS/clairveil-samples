@@ -94,14 +94,14 @@ workspace/
 cd ..
 git clone https://github.com/DELIGHT-LABS/clairveiljs.git clairveiljs
 cd clairveiljs
-git checkout 99172784a4f41c586b940bbd1aadba11604c2b61
+git checkout 816f5826dbeb178b70019a3a2677852f60d1f0a6
 npm ci
 cd ../clairveil-samples
 npm ci
 npm run build:dapp
 ```
 
-이미 SDK가 있으면 `npm ci` 전에 `99172784a4f41c586b940bbd1aadba11604c2b61` 커밋을 체크아웃하세요. 이 `0.6.1` 커밋은 두 EVM 지갑의 `signEvmPrivacyRoot`, Core v0.6.1 V2와 Cosmos v0.4 입금 계약을 지원합니다. React 테스트의 jsdom과 고정된 SDK의 ES 모듈 의존성을 모두 지원하려면 Node.js `^22.16.0 || >=24.0.0`와 npm이 필요합니다. Node.js 22.x 중 22.16 이상을 권장합니다.
+이미 SDK가 있으면 `npm ci` 전에 `816f5826dbeb178b70019a3a2677852f60d1f0a6` 커밋을 체크아웃하세요. 이 `0.6.1` 커밋은 두 EVM 지갑의 `signEvmPrivacyRoot`, Core v0.6.1 V2와 Cosmos v0.4 입금 계약을 지원합니다. React 테스트의 jsdom과 고정된 SDK의 ES 모듈 의존성을 모두 지원하려면 Node.js `^22.16.0 || >=24.0.0`와 npm이 필요합니다. Node.js 22.x 중 22.16 이상을 권장합니다.
 
 ### 2A. 이미 실행 중인 체인 테스트
 
@@ -559,7 +559,7 @@ EVM profile은 아래 조건을 만족해야 합니다.
 
 이 절은 별도 예제인 `public/app.js`의 동작을 설명합니다. 현재 커스터디 페이지는 커스터디에서 승인한 주소를 사용합니다. 커스터디의 개인 키는 선택한 체인 지갑이나 로컬 CLI 파생 모드와 독립적입니다.
 
-별도 EVM 예제는 SDK의 `client.signEvmPrivacyRoot({ provider, account })`를 사용합니다. 마루에서는 `personal-sign-v1`으로 차폐 주소를 파생하고 주소별로 암호화된 노트 캐시를 구분합니다.
+별도 EVM 예제는 SDK의 `client.signEvmPrivacyRoot({ provider, account })`를 사용합니다. 모든 EVM 프로필에서 `personal-sign-v1`으로 차폐 주소를 파생하고 주소별로 암호화된 노트 캐시를 구분합니다.
 
 ### Setup Clairveil
 

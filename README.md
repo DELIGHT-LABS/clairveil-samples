@@ -94,14 +94,14 @@ From the samples root, install the SDK and web dependencies:
 cd ..
 git clone https://github.com/DELIGHT-LABS/clairveiljs.git clairveiljs
 cd clairveiljs
-git checkout 99172784a4f41c586b940bbd1aadba11604c2b61
+git checkout 816f5826dbeb178b70019a3a2677852f60d1f0a6
 npm ci
 cd ../clairveil-samples
 npm ci
 npm run build:dapp
 ```
 
-If you already have the SDK checkout, switch it to `99172784a4f41c586b940bbd1aadba11604c2b61` before running `npm ci`. This revision of `0.6.1` provides `signEvmPrivacyRoot` for both EVM wallets, Core v0.6.1 V2 support and the Cosmos v0.4 deposit contract. These commands require Node.js `^22.16.0 || >=24.0.0` and npm to support both the React tests' jsdom dependency and the pinned SDK's ES module dependencies. Node.js 22.16+ within the 22.x line is recommended.
+If you already have the SDK checkout, switch it to `816f5826dbeb178b70019a3a2677852f60d1f0a6` before running `npm ci`. This revision of `0.6.1` provides `signEvmPrivacyRoot` for both EVM wallets, Core v0.6.1 V2 support and the Cosmos v0.4 deposit contract. These commands require Node.js `^22.16.0 || >=24.0.0` and npm to support both the React tests' jsdom dependency and the pinned SDK's ES module dependencies. Node.js 22.16+ within the 22.x line is recommended.
 
 ### 2A. Test an already running chain
 
@@ -473,7 +473,7 @@ the browser issue the request.
 
 This section describes the standalone `public/app.js` example. The active custody page uses the approved custody address. Its private identity is independent of the selected chain wallet and the local CLI mode.
 
-The standalone EVM example uses the SDK method `client.signEvmPrivacyRoot({ provider, account })`. Maroo requires `personal-sign-v1` and stores the encrypted note cache separately for each shielded address.
+The standalone EVM example uses the SDK method `client.signEvmPrivacyRoot({ provider, account })`. All EVM profiles use `personal-sign-v1` and store the encrypted note cache separately for each shielded address.
 
 `Setup Clairveil` uses `personal_sign` for EVM profiles. Only Cosmos profiles on other chains use Keplr `signArbitrary`. The wallet creates the root signature internally but returns that signature to the page. ClairveilJS running in the page derives `RootSeed` and the spend/view/disclosure private key material from the returned signature, so those values are present in page JavaScript memory and are not isolated inside a wallet plugin or Snap. ClairveilJS then derives the shielded address and disclosure public key and requires the v0.3.1 protocol preflight and initial note sync to complete. The note recovery UI can select a configured REST endpoint, roll the encrypted cursor back to a block height, or back up and reset the cache. Value-moving privacy actions stay disabled until preflight is ready and the cache is fully synced.
 

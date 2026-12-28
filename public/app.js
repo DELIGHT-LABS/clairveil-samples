@@ -798,14 +798,14 @@ function noteStoreKeys() {
     storageEpoch: state.chainStorageEpoch
   });
   if (!scope) return null;
-  const marooEvm = profile?.transport === "evm" && accountPrefix().trim().toLowerCase() === "maroo";
+  const evm = profile?.transport === "evm";
   const { shieldedAddress, rootSignatureHash } = state.keplr;
-  if (marooEvm && (!shieldedAddress || !rootSignatureHash)) return null;
+  if (evm && (!shieldedAddress || !rootSignatureHash)) return null;
   const encrypted = `clairveil:v0.3.1:notes-encrypted:${scope.keySuffix}`;
   return {
-    owner: marooEvm ? shieldedAddress : owner,
+    owner: evm ? shieldedAddress : owner,
     namespace: scope.namespace,
-    encrypted: marooEvm ? `${encrypted}:${rootSignatureHash}` : encrypted
+    encrypted: evm ? `${encrypted}:${rootSignatureHash}` : encrypted
   };
 }
 

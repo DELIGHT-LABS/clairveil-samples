@@ -201,7 +201,8 @@ test('disposing custody detaches pending listeners without waiting for a stalled
 
 async function standalone(page, wallet = 'metamask', transport = 'evm') {
   const client = new ClairveilBrowserClient({
-    rpc: 'http://127.0.0.1:26657', rest: 'http://127.0.0.1:1317', accountPrefix: transport === 'evm' ? 'maroo' : 'clair', chainId: 'test-1'
+    rpc: 'http://127.0.0.1:26657', rest: 'http://127.0.0.1:1317', chainId: 'test-1',
+    accountPrefix: transport === 'evm' ? 'maroo' : 'clair', shieldedPrefix: 'clairs'
   });
   const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
   const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));

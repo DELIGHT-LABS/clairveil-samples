@@ -73,7 +73,7 @@ test("standalone Maroo only accepts the connected EVM signer and never falls bac
   assert.deepEqual(prompts, ["evm", "evm", "evm"]);
 });
 
-test("Maroo EVM note caches use the shielded owner and isolate scan cursors for each root", async () => {
+test("EVM note caches use the shielded owner for every account prefix and isolate scan cursors for each root", async () => {
   const keplr = { account: "maroo1example" };
   const state = { keplr, activeWallet: "metamask" };
   const profile = { chainId: "maroo", accountPrefix: "maroo", transport: "evm" };
@@ -109,7 +109,8 @@ test("Maroo EVM note caches use the shielded owner and isolate scan cursors for 
   assert.deepEqual((await reopened.load()).scanCursor, scanCursor);
 
   profile.accountPrefix = "clair";
-  assert.equal(keys().owner, keplr.account);
+  assert.equal(keys().owner, keplr.shieldedAddress);
+  assert.equal(keys().encrypted, second.encrypted);
   Object.assign(profile, { accountPrefix: "maroo", transport: "cosmos" });
   state.activeWallet = "keplr";
   assert.equal(keys().owner, keplr.account);
