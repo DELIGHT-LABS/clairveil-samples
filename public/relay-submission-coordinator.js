@@ -116,18 +116,7 @@ export function createRelaySubmissionCoordinator({ maxEntries = 256 } = {}) {
     return reconciliation;
   }
 
-  let runManySubmission;
-  const coordinator = {
-    async run(lockKey, idempotencyKey, submit) {
-      // Keep the legacy two-argument form usable for callers that only need
-      // one lock. The relay server uses runMany so every nullifier is acquired
-      // atomically while the immutable payload hash remains the idempotency key.
-      if (typeof idempotencyKey === "function" && submit === undefined) {
-        submit = idempotencyKey;
-        idempotencyKey = lockKey;
-      }
-      return runManySubmission([lockKey], idempotencyKey, submit);
-    },
+  return {
     async runMany(lockKeys, idempotencyKey, submit) {
       const normalizedLockKeys = normalizedLockSet(lockKeys);
       const normalizedIdempotencyKey = normalizeIdempotencyKey(idempotencyKey);
@@ -264,8 +253,6 @@ export function createRelaySubmissionCoordinator({ maxEntries = 256 } = {}) {
       return attempts.has(String(key || "").trim().toLowerCase());
     },
   };
-  runManySubmission = coordinator.runMany.bind(coordinator);
-  return coordinator;
 }
 
 export function relaySubmissionIdempotencyKey(payload = {}) {

@@ -3,7 +3,7 @@ import { fetchBoundedJson } from './bounded-json-fetch.js';
 import { normalizeDisclosureHash, resolveDisclosureTransactionHash } from './sample-event-disclosure.js';
 import { faucetMatchesProfile, requestSampleFaucet } from './sample-faucet.js';
 import { createLocalSignerPanel } from './sample-local-signers.js';
-import { connectedMetaMaskProvider } from './metamask-provider.js';
+import { connectedEvmProvider } from './evm-provider.js';
 
 const statusLabels = { awaiting_approval: 'Custody approval pending', preparing: 'Preparing proof in custody',
   awaiting_chain_signature: 'Ready for explicit chain-wallet signature', submitted: 'Submitted; chain confirmation pending',
@@ -20,7 +20,7 @@ export function startSampleCustody({ createRuntime, browser = window, document =
   let profiles, profile, runtime, generation = 0, alive = true, timer, localError = '', publicBusy = false;
   let sendRecord = null, publicController;
   let serverConfig = null, faucetRecord = null;
-  let custodyOpening = false;
+  let custodyOpening = false, walletChoice = 'keplr';
   let publicBalanceRevision = 0;
   const refreshedOperations = new Set();
   let disclosureRevision = 0, disclosureRequest = null, disclosureLookup = null;
@@ -91,14 +91,16 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     const ready = Boolean(runtime && !state.busy && !state.invalidated && !publicBusy && !custodyOpening);
     text('modeBadge', 'Custody privacy · local test');
     text('walletStatus', state.actor ? 'Chain wallet connected' : 'Wallet Offline');
-    text('sessionWallet', state.actor ? profile.transport === 'cosmos' ? 'Keplr' : 'MetaMask' : 'Not connected');
+    const walletLabel = walletChoice === 'metamask' ? 'MetaMask' : 'Keplr';
+    text('sessionWallet', state.actor ? walletLabel : 'Not connected');
     text('walletAccount', state.actor?.address || 'Not connected'); text('walletChain', state.actor?.chainId);
     text('keplrPubkey', state.actor?.pubKeyHex || 'Not applicable');
     text('walletSignatureHash', state.invalidated ? 'Invalidated — disconnect when settled and obtain fresh consent' : state.connection ? state.connection.recoveryAccess ? 'Approved · recovery only' : 'Approved by custody' : 'Not approved');
     text('keplrShieldedAddress', state.publicAccount?.protocol?.shieldedAddress || 'Request approved address');
     text('chainId', profile?.caip); text('dappChainHint', profile ? `${profile.chainId} · ${profile.denom}` : 'Loading custody network profiles');
     enable('connectWallet', ready && !state.actor && profile.transport === 'evm');
-    enable('connectKeplr', ready && !state.actor && profile.transport === 'cosmos');
+    text('connectKeplr', profile?.transport === 'evm' ? 'Connect Keplr (EVM)' : 'Connect Keplr');
+    enable('connectKeplr', ready && !state.actor);
     enable('disconnectWallet', Boolean(runtime && state.actor && !publicBusy && !custodyOpening && canResetCustodySession(state)));
     if ($('disconnectWallet')) $('disconnectWallet').title = canResetCustodySession(state) ? '' : 'Inspect or finish the outstanding custody operation before disconnecting; its ID and submission state are retained.';
     if ($('disconnectWallet')) $('disconnectWallet').hidden = !state.actor;
@@ -110,7 +112,7 @@ export function startSampleCustody({ createRuntime, browser = window, document =
         : state.connectionUnavailable ? 'The previous connection request is no longer available. Request custody connection again and approve the new request in custody.'
         : state.operation?.kind === 'connect' && state.operation.state === 'awaiting_approval' ? 'Approve the pending site connection in the custody window. Deposit becomes available after connection approval; verify your saved backup before funding.'
         : 'Request connection to send this network to custody. Approve network registration, then approve the site connection. Verify your backup before funding.'
-      : `Request connection to register this network if needed, connect ${profile?.transport === 'evm' ? 'MetaMask' : 'Keplr'}, and review the site connection in custody.`);
+      : `Request connection to register this network if needed, connect ${walletLabel}, and review the site connection in custody.${profile?.transport === 'evm' ? ' To use another EVM wallet, connect it above first.' : ''}`);
     enable('setupKeplrPrivacy', ready && state.connection?.permissions.includes('account.read'));
     enable('refreshKeplrBalance', ready && Boolean(state.actor));
     enable('copyWalletAccount', Boolean(state.actor)); enable('copyKeplrShieldedAddress', Boolean(state.publicAccount));
@@ -229,7 +231,8 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     finally { if (present && stamp === generation) custodyOpening = false; }
     if (alive && stamp === generation) render();
   }
-  function selectProfile(id) {
+  function selectProfile(id, choice = profiles[id]?.transport === 'evm' ? 'metamask' : 'keplr') {
+    walletChoice = choice;
     runtime?.dispose(); clearInterval(timer); generation++; publicBalanceRevision++; refreshedOperations.clear();
     resetDisclosure({ clearTransaction: true, clearEvent: true }); resetEvents();
     runtime = null; profile = profiles[id]; localError = ''; sendRecord = null; faucetRecord = null; custodyOpening = false;
@@ -279,8 +282,10 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     render();
     return localSigners.setProfile(profile, serverConfig);
   }
-  async function connectWallet(r) {
-    await r.connectWallet();
+  async function connectWallet(r, choice = walletChoice) {
+    walletChoice = choice;
+    await r.connectWallet(choice);
+    if (!alive || r !== runtime || r.session.state.invalidated) return;
     const actor = r.session.state.actor;
     sendRecord = readSendRecord(actor);
     faucetRecord = readPendingRecord(faucetKey(actor));
@@ -303,10 +308,11 @@ export function startSampleCustody({ createRuntime, browser = window, document =
       throw cause;
     }
   }
-  on('connectKeplr', 'click', () => invoke(connectWallet)); on('connectWallet', 'click', () => invoke(connectWallet));
+  on('connectKeplr', 'click', () => invoke(r => connectWallet(r, 'keplr')));
+  on('connectWallet', 'click', () => invoke(r => connectWallet(r, 'metamask')));
   on('signSession', 'click', () => {
     const reconnect = canReconnect(runtime?.session.state || {});
-    if (reconnect) selectProfile($('dappChainSelect').value);
+    if (reconnect) selectProfile($('dappChainSelect').value, walletChoice);
     return invoke(async r => {
       // A reloaded document has no in-memory wallet actor. Continue this explicit
       // gesture through wallet connection instead of stopping after registration.
@@ -470,7 +476,7 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     const record = faucetRecord;
     let settled = false, successful = false;
     if (profile.transport === 'evm') {
-      const receipt = await connectedMetaMaskProvider(browser).request({ method: 'eth_getTransactionReceipt', params: [record.hash] });
+      const receipt = await connectedEvmProvider(browser).request({ method: 'eth_getTransactionReceipt', params: [record.hash] });
       settled = receipt?.transactionHash?.toLowerCase() === record.hash.toLowerCase() && ['0x0', '0x1'].includes(receipt.status);
       successful = receipt?.status === '0x1';
     } else {
@@ -523,7 +529,7 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     if (!record?.hash) return;
     let settled;
     if (profile.transport === 'evm') {
-      const receipt = await connectedMetaMaskProvider(browser).request({ method: 'eth_getTransactionReceipt', params: [record.hash] });
+      const receipt = await connectedEvmProvider(browser).request({ method: 'eth_getTransactionReceipt', params: [record.hash] });
       settled = receipt && ['0x0', '0x1'].includes(receipt.status);
     } else {
       const result = await fetchJson(`/cosmos-rest/cosmos/tx/v1beta1/txs/${encodeURIComponent(record.hash)}`, { maxBytes: 2097152, timeoutMs: 10000 });
@@ -546,7 +552,7 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     if (!value?.cosmos || !value?.evm) throw new Error('Both pinned network profiles are required.');
     profiles = value; serverConfig = configuration; $('dappChainSelect').replaceChildren();
     for (const [id, item] of Object.entries(profiles)) {
-      const option = document.createElement('option'); option.value = id; option.textContent = `${item.transport === 'cosmos' ? 'Cosmos · Keplr' : 'EVM · MetaMask'} · ${item.chainId}`; $('dappChainSelect').append(option);
+      const option = document.createElement('option'); option.value = id; option.textContent = `${item.transport === 'cosmos' ? 'Cosmos · Keplr' : 'EVM · MetaMask or Keplr'} · ${item.chainId}`; $('dappChainSelect').append(option);
     }
     return selectProfile('cosmos');
   }).catch(() => { if (alive) error('Cannot load the custody profiles. Build the sample with the prepared sibling custody host.'); });

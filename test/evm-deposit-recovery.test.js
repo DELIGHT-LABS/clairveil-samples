@@ -2,14 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { runInNewContext } from "node:vm";
 import { Interface } from "ethers";
 import { createClairveilEvmClient } from "clairveiljs/evm";
 import { ClairveilBrowserClient } from "clairveiljs/browser-wallet";
 import { EncryptedLocalStorageOperationStore } from "../public/encrypted-operation-store.js";
 import { loadPublicPendingTxState, savePublicPendingTxState } from "../public/public-pending-tx-store.js";
 import {
-  saveEvmDepositRecovery, loadEvmDepositRecovery, waitForPreparedEvmPrivacy,
-  waitForLegacyEvmDeposit, recoveredLegacyEvmDepositNote
+  saveEvmDepositRecovery, loadEvmDepositRecovery, waitForPreparedEvmPrivacy
 } from "../public/evm-deposit-recovery.js";
 
 const hash = `0x${"ab".repeat(32)}`;
@@ -143,16 +143,40 @@ for (const mismatch of ["sender", "calldata", "event", "chain", "reorg"]) {
   });
 }
 
-test("hash-only deposit recovery binds canonical event to an owned scan note, not RPC calldata", async () => {
-  const { client } = setup();
-  const result = await waitForLegacyEvmDeposit(client, hash, { sender, contractAddress });
-  assert.equal(result.recoveryOnly, true);
-  const note = { commitment, height: 9, amount: "3" };
-  assert.equal(recoveredLegacyEvmDepositNote([note], result, "utest"), note);
-  assert.equal(recoveredLegacyEvmDepositNote([{ ...note, height: 8 }], result, "utest"), null);
-  assert.equal(recoveredLegacyEvmDepositNote([note], result, "other"), null);
-  assert.equal(recoveredLegacyEvmDepositNote([{ ...note, commitment: hash }], result, "utest"), null);
-  await assert.rejects(waitForLegacyEvmDeposit(client, hash, { sender: contractAddress, contractAddress }), /identity mismatch/);
+test("EVM deposit checks keep retry and scan finalization blocked without the original preparation", async () => {
+  const app = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  const check = app.slice(app.indexOf("async function reconcilePublicTransaction("), app.indexOf("function keplrPrivacyRequest("));
+  const { transaction } = setup();
+  let saved;
+  const evmRecoveryId = await saveEvmDepositRecovery({ save: entry => { saved = entry; } }, transaction, sender);
+  for (const [deposit, record, error] of [
+    [{ txHash: hash }, null, /original prepared/i],
+    [{ txHash: blockHash, evmRecoveryId }, saved, /original prepared/i],
+    [{ txHash: hash, evmRecoveryId }, null, /transaction identity/i],
+    [{ txHash: hash, evmRecoveryId }, saved, /note commitment/i]
+  ]) {
+    const keplr = { depositHash: hash, depositExactEventConfirmed: true };
+    const calls = [];
+    const reconcile = runInNewContext(check + "\nreconcilePublicTransaction", {
+      state: { keplr, wallet: { account: sender } },
+      els: { reconcileKeplrDeposit: {}, keplrTxState: {} },
+      privacySessionSnapshot: () => ({}), activeChainProfile: () => ({ transport: "evm" }),
+      capturedPublicPendingState: () => ({ deposit }),
+      currentEvmDepositStore: async () => ({ load: async () => record }),
+      loadEvmDepositRecovery, normalizedHex: value => value?.replace(/^0x/, ""),
+      waitForEvmTransaction: () => calls.push("rpc"),
+      withPublicTransactionLock: () => calls.push("pending mutation"),
+      scanKeplrNotes: () => calls.push("scan"),
+      isStalePrivacySessionError: () => false, evmReceiptHasFailed: () => false,
+      assertPrivacySession() {}, setBusy() {}, renderKeplr() {}, showNotice() {}
+    });
+    await reconcile("deposit");
+    assert.match(keplr.depositRecoveryMessage, error);
+    assert.equal(keplr.depositRecoveryStatus, "unknown");
+    assert.equal(keplr.depositHash, hash);
+    assert.equal(keplr.depositExactEventConfirmed, false);
+    assert.deepEqual(calls, []);
+  }
 });
 
 test("web persists recovery before wallet submission and preserves original bindings in both wait paths", async () => {

@@ -342,16 +342,31 @@ function isEvmTransport() {
   return config.transport === "evm";
 }
 
+function evmPrivacyAccountPrefix() {
+  return process.env.CLAIRVEIL_EVM_PRIVACY_ACCOUNT_PREFIX ?? "clair";
+}
+
 function localSignerBin() {
-  return process.env.CLAIRVEIL_LOCAL_SIGNER_BIN ?? process.env.CLAIRVEIL_EVM_LOCAL_SIGNER_BIN ?? config.bin;
+  return process.env.CLAIRVEIL_LOCAL_SIGNER_BIN ?? config.bin;
 }
 
 function localSignerHome() {
-  return process.env.CLAIRVEIL_LOCAL_SIGNER_HOME ?? process.env.CLAIRVEIL_EVM_LOCAL_SIGNER_HOME ?? config.home;
+  return process.env.CLAIRVEIL_LOCAL_SIGNER_HOME ?? config.home;
 }
 
 function localSignerKeyring() {
   return process.env.CLAIRVEIL_LOCAL_SIGNER_KEYRING ?? "test";
+}
+
+function localPrivacySignerArgs(from, transportArgs = []) {
+  const maroo = isEvmTransport() && evmPrivacyAccountPrefix().trim().toLowerCase() === "maroo";
+  return [
+    "--from", from,
+    ...(maroo ? ["--privacy-derivation", "personal-sign-v1"] : []),
+    ...transportArgs,
+    "--keyring-backend", localSignerKeyring(),
+    "--home", localSignerHome()
+  ];
 }
 
 function localSignerNames() {
@@ -376,10 +391,6 @@ function relaySubmissionAccountKey(relayer) {
     isEvmTransport() ? config.evmChainId : "",
     relayer,
   ]);
-}
-
-function evmPrivacyAccountPrefix() {
-  return process.env.CLAIRVEIL_EVM_PRIVACY_ACCOUNT_PREFIX ?? "clair";
 }
 
 function buildKeplrChainInfo({
@@ -1637,8 +1648,9 @@ async function localAccounts({ signal } = {}) {
     return [];
   }
 
-  if (!isEvmTransport()) {
-    const out = join(config.home, "init-out");
+  // The Cosmos runner writes init-out for its test keyring only.
+  if (!isEvmTransport() && localSignerKeyring() === "test") {
+    const out = join(localSignerHome(), "init-out");
     const entries = await Promise.all([...cosmosAccountNames].map(async name => ({
       name,
       transparentAddress: await readTextIfExists(join(out, `${name}-address.txt`))
@@ -1810,40 +1822,15 @@ function extractLastJson(stdout) {
 }
 
 async function runClairveild(args, options = {}) {
-  const env = {
-    ...process.env,
-    ...(await readEnvFile()),
-    CLAIRVEIL_PRIVACY_ZK_PREFLIGHT_MODE: process.env.CLAIRVEIL_PRIVACY_ZK_PREFLIGHT_MODE ?? "strict"
-  };
-  const timeoutMs = options.timeoutMs ?? 120000;
-
-  return new Promise((resolveRun, reject) => {
-    const child = spawn(config.bin, args, {
-      env,
-      cwd: coreRoot,
-      timeout: timeoutMs
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", chunk => {
-      stdout += chunk;
-    });
-    child.stderr.on("data", chunk => {
-      stderr += chunk;
-    });
-    child.on("error", reject);
-    child.on("close", code => {
-      if (code !== 0) {
-        const message = stderr.trim() || stdout.trim() || `clairveild exited with code ${code}`;
-        reject(new Error(message));
-        return;
-      }
-      resolveRun({ stdout, stderr, json: options.json === false ? null : extractLastJson(stdout) });
-    });
-  });
+  return runSignerCli(config.bin, args, coreRoot, options);
 }
 
 async function runLocalSigner(args, options = {}) {
+  const cwd = isEvmTransport() ? process.env.CLAIRVEIL_EVM_LOCAL_SIGNER_CWD || coreRoot : coreRoot;
+  return runSignerCli(localSignerBin(), args, cwd, options);
+}
+
+async function runSignerCli(bin, args, cwd, options) {
   const env = {
     ...process.env,
     ...(await readEnvFile()),
@@ -1852,12 +1839,15 @@ async function runLocalSigner(args, options = {}) {
   const timeoutMs = options.timeoutMs ?? 120000;
 
   return new Promise((resolveRun, reject) => {
-    const child = spawn(localSignerBin(), args, {
+    const child = spawn(bin, args, {
       env,
-      cwd: coreRoot,
+      cwd,
       timeout: timeoutMs,
       ...(options.signal ? { signal: options.signal } : {}),
     });
+    // A missing executable or cwd emits error without spawn. Only a started
+    // CLI can leave the account or relay submission in an unknown state.
+    if (options.onSpawn) child.once("spawn", options.onSpawn);
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", chunk => {
@@ -1869,11 +1859,24 @@ async function runLocalSigner(args, options = {}) {
     child.on("error", reject);
     child.on("close", code => {
       if (code !== 0) {
-        const message = stderr.trim() || stdout.trim() || `${localSignerBin()} exited with code ${code}`;
+        const message = stderr.trim() || stdout.trim() || `${bin} exited with code ${code}`;
+        // marood can emit a transaction hash on stdout even when receipt
+        // verification fails. Keep the signer fenced until reconciliation.
+        if (options.onFailureJson) {
+          try {
+            options.onFailureJson(extractLastJson(stdout));
+          } catch {
+            // Missing or malformed evidence cannot release a pending submission.
+          }
+        }
         reject(new Error(message));
         return;
       }
-      resolveRun({ stdout, stderr, json: options.json === false ? null : extractLastJson(stdout) });
+      try {
+        resolveRun({ stdout, stderr, json: options.json === false ? null : extractLastJson(stdout) });
+      } catch (error) {
+        reject(error);
+      }
     });
     child.stdin.end(options.input || "");
   });
@@ -2034,6 +2037,16 @@ function recordReturnedCosmosSubmissionEvidence(tx, ...recorders) {
   return { txHash, evidence };
 }
 
+async function queryEvmReceipt(txHash) {
+  const hash = `0x${validateTxHashHex(txHash).toLowerCase()}`;
+  const receipt = await evmJsonRpc("eth_getTransactionReceipt", [hash]);
+  if (receipt == null) return null;
+  if (typeof receipt.transactionHash !== "string" || receipt.transactionHash.toLowerCase() !== hash) {
+    throw new Error("EVM receipt transaction hash does not match the submitted transaction");
+  }
+  return receipt;
+}
+
 async function reconcileLocalSignerSubmission(evidence) {
   if (
     !evidence
@@ -2043,14 +2056,13 @@ async function reconcileLocalSignerSubmission(evidence) {
   ) {
     return false;
   }
-  const txHash = validateTxHashHex(evidence.txHash);
   if (isEvmTransport()) {
-    const receipt = await evmJsonRpc("eth_getTransactionReceipt", [
-      `0x${txHash.toLowerCase()}`,
-    ]);
-    return receipt ? { resolved: true, receipt } : false;
+    const receipt = await queryEvmReceipt(evidence.txHash);
+    const failed = hasFailedEvmReceiptStatus(receipt);
+    if (!failed && !hasSuccessfulEvmReceiptStatus(receipt)) return false;
+    return { resolved: true, receipt, failed };
   }
-  const tx = await clairveil.getTx(txHash);
+  const tx = await clairveil.getTx(validateTxHashHex(evidence.txHash));
   return tx ? { resolved: true, tx } : false;
 }
 
@@ -2066,11 +2078,7 @@ async function reconcileRelaySubmissionAttempt(attempt) {
   const txHash = validateTxHashHex(evidence.txHash);
 
   if (isEvmTransport()) {
-    const receipt = authoritative.receipt;
-    const failed = hasFailedEvmReceiptStatus(receipt);
-    if (!failed && !hasSuccessfulEvmReceiptStatus(receipt)) {
-      return { included: false, failed: false };
-    }
+    const { receipt, failed } = authoritative;
     return {
       included: true,
       failed,
@@ -2282,9 +2290,8 @@ async function sendEvmFaucet({
 }
 
 async function waitForEvmReceipt(txHash, { attempts = 30, intervalMs = 1000 } = {}) {
-  const hash = `0x${validateTxHashHex(txHash).toLowerCase()}`;
   for (let i = 0; i < attempts; i += 1) {
-    const receipt = await evmJsonRpc("eth_getTransactionReceipt", [hash]);
+    const receipt = await queryEvmReceipt(txHash);
     if (receipt) return receipt;
     await new Promise(resolve => setTimeout(resolve, intervalMs));
   }
@@ -2451,7 +2458,6 @@ async function handleApi(req, res, url) {
           markSubmissionOutcomeUnknown,
           recordSubmissionEvidence,
         ) => {
-          markSubmissionStarted();
           const result = await runClairveild([
             "tx", "bank", "send", from, recipient, amount.funded,
             "--from", from,
@@ -2463,7 +2469,7 @@ async function handleApi(req, res, url) {
             "--gas-prices", config.gasPrices,
             "--yes",
             "--output", "json"
-          ]);
+          ], { onSpawn: markSubmissionStarted });
           const tracked = recordReturnedCosmosSubmissionEvidence(
             result.json,
             recordSubmissionEvidence,
@@ -2655,7 +2661,6 @@ async function handleApi(req, res, url) {
             const payloadPath = join(workDir, "payload.json");
             try {
               await writeFile(payloadPath, JSON.stringify(payload, jsonReplacer, 2), "utf8");
-              markExternalSubmissionStarted();
               const result = await runClairveild([
                 "tx", "privacy", "relay-withdraw", payloadPath,
                 "--from", relayer,
@@ -2667,7 +2672,7 @@ async function handleApi(req, res, url) {
                 "--gas-prices", config.gasPrices,
                 "--yes",
                 "--output", "json"
-              ]);
+              ], { onSpawn: markExternalSubmissionStarted });
               const tracked = recordReturnedCosmosSubmissionEvidence(
                 result.json,
                 recordAccountSubmissionEvidence,
@@ -2713,9 +2718,7 @@ async function handleApi(req, res, url) {
       const from = validateAccount(showAddress[1]);
       const result = await runLocalSigner([
         "tx", "privacy", "show-address",
-        "--from", from,
-        "--keyring-backend", localSignerKeyring(),
-        "--home", localSignerHome(),
+        ...localPrivacySignerArgs(from),
         "--output", "json"
       ]);
       sendJson(res, 200, result.json);
@@ -2729,9 +2732,7 @@ async function handleApi(req, res, url) {
       const from = validateAccount(listNotes[1]);
       const result = await runLocalSigner([
         "tx", "privacy", "list-notes",
-        "--from", from,
-        "--keyring-backend", localSignerKeyring(),
-        "--home", localSignerHome(),
+        ...localPrivacySignerArgs(from),
         "--node", config.rpc,
         "--json"
       ]);
@@ -2745,7 +2746,8 @@ async function handleApi(req, res, url) {
       const body = await readBody(req);
       const from = validateAccount(body.from);
       const amount = validateCoin(body.amount);
-      const { result, tx, txHash, outcome } = await runLocalSignerSubmission(
+      const evm = isEvmTransport();
+      const { result, tx, txHash, receipt, outcome } = await runLocalSignerSubmission(
         from,
         async (
           markSubmissionStarted,
@@ -2753,19 +2755,42 @@ async function handleApi(req, res, url) {
           markSubmissionOutcomeUnknown,
           recordSubmissionEvidence,
         ) => {
-          markSubmissionStarted();
-          const result = await runClairveild([
+          const recordEvmDeposit = json => {
+            const evidence = localSignerSubmissionEvidence(json.ethereum_tx_hash);
+            recordSubmissionEvidence(evidence);
+            return evidence;
+          };
+          const signerArgs = localPrivacySignerArgs(from, evm ? [
+            "--evm-rpc", config.evmRpc,
+            "--evm-chain-id", BigInt(config.evmChainId).toString()
+          ] : []);
+          const result = await runLocalSigner([
             "tx", "privacy", "deposit", amount,
-            "--from", from,
-            "--keyring-backend", "test",
-            "--home", config.home,
+            ...signerArgs,
             "--node", config.rpc,
             "--chain-id", config.chainId,
             "--gas", "2500000",
             "--gas-prices", config.gasPrices,
             "--yes",
             "--output", "json"
-          ]);
+          ], {
+            onSpawn: markSubmissionStarted,
+            ...(evm ? { onFailureJson: recordEvmDeposit, timeoutMs: 150000 } : {})
+          });
+          if (evm) {
+            const evidence = recordEvmDeposit(result.json);
+            if (result.json.action !== "deposit" || result.json.state !== "executed" ||
+                result.json.complete !== true || result.json.code !== 0) {
+              throw new Error("Maroo CLI did not confirm the deposit");
+            }
+            const receipt = await waitForTrackedSubmissionOutcome({
+              waitForOutcome: () => waitForEvmReceipt(evidence.txHash),
+              markSubmissionOutcomeUnknown,
+              evidence
+            });
+            const outcome = trackedEvmSubmissionOutcome(receipt, evidence, markSubmissionOutcomeUnknown);
+            return { result, receipt, outcome };
+          }
           const tracked = recordReturnedCosmosSubmissionEvidence(
             result.json,
             recordSubmissionEvidence,
@@ -2785,7 +2810,11 @@ async function handleApi(req, res, url) {
           return { result, tx, txHash, outcome };
         },
       );
-      sendJson(res, 200, {
+      sendJson(res, 200, evm ? {
+        broadcast: result.json,
+        receipt,
+        ...outcome,
+      } : {
         broadcast: { ...result.json, txhash: txHash },
         tx,
         ...outcome,

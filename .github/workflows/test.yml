@@ -29,7 +29,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: DELIGHT-LABS/clairveiljs
-          ref: ac1011bc670c8df6cc9fb94762f9eca793e5da0f
+          ref: 99172784a4f41c586b940bbd1aadba11604c2b61
           path: clairveiljs
           persist-credentials: false
 

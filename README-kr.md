@@ -6,7 +6,11 @@
 
 메인 샘플 `/`의 기존 Wallet Session, Clair, Veiled, Privacy Events 레이아웃에서 Clairveil Custody로 개인정보 작업을 처리합니다. 별도 커스타디 화면이나 실행 명령은 없습니다. Keplr/MetaMask는 일반 체인 계정과 공개 거래 서명을, 확장은 개인정보 키·노트·승인·노트 선택·예약·증명을 담당합니다.
 
-MetaMask 연결은 [EIP-6963 지갑 탐색](https://eips.ethereum.org/EIPS/eip-6963)을 사용하며 명시적인 기존 MetaMask 제공자도 지원합니다. 다른 주입 지갑을 자동 선택하지 않습니다. 체인 서명·잔액/영수증 조회·계정/네트워크 변경 감시는 동일하게 선택한 제공자를 사용하며 MetaMask 제공자가 없거나 여러 개면 연결을 중단합니다.
+EVM에서 **Request custody connection**을 누르면 기본으로 MetaMask를 연결합니다. Keplr를 사용하려면 EVM 선택 후 먼저 **Connect Keplr (EVM)**을 누르고 커스터디 연결을 요청하세요. 지갑을 바꾸려면 **Disconnect**로 연결을 해제하세요. Cosmos는 기존대로 Keplr를 사용합니다.
+
+MetaMask는 [EIP-6963 지갑 탐색](https://eips.ethereum.org/EIPS/eip-6963)을, Keplr는 `window.keplr.ethereum`을 사용합니다. 선택한 제공자를 찾을 수 없거나 여러 개면 연결을 중단합니다. 연결을 해제할 때까지 거래 서명, 잔액과 영수증 조회, 계정과 네트워크 변경 감시에 같은 제공자를 사용합니다.
+
+커스터디는 금고의 독립 시드로 차폐 주소를 만듭니다. `marood`에서 사용한 EVM 계정을 연결해도 차폐 주소가 다를 수 있습니다. **Read approved privacy address**에서 실제 수신 주소를 확인하세요. 페이지에서 루트 서명을 요청하지 않습니다.
 
 ## 메인 샘플 빌드와 실행
 
@@ -90,14 +94,14 @@ workspace/
 cd ..
 git clone https://github.com/DELIGHT-LABS/clairveiljs.git clairveiljs
 cd clairveiljs
-git checkout ac1011bc670c8df6cc9fb94762f9eca793e5da0f
+git checkout 99172784a4f41c586b940bbd1aadba11604c2b61
 npm ci
 cd ../clairveil-samples
 npm ci
 npm run build:dapp
 ```
 
-SDK 디렉터리가 이미 있으면 다시 clone하지 말고 해당 checkout을 사용하세요. 샘플과 호환되는 검토된 SDK ref를 선택해야 합니다. 현재 검증한 SDK commit은 `ac1011bc670c8df6cc9fb94762f9eca793e5da0f`입니다(package version `0.6.1`, Core v0.6.1 V2 지원과 기존 Cosmos v0.4 deposit contract 포함). 이 snapshot을 재현하려면 `npm ci` 전에 해당 ref를 checkout하세요. React 테스트의 jsdom과 고정된 SDK의 ES 모듈 의존성을 모두 지원하려면 Node.js `^22.16.0 || >=24.0.0`와 npm이 필요합니다. Node.js 22.x 중 22.16 이상을 권장합니다.
+이미 SDK가 있으면 `npm ci` 전에 `99172784a4f41c586b940bbd1aadba11604c2b61` 커밋을 체크아웃하세요. 이 `0.6.1` 커밋은 두 EVM 지갑의 `signEvmPrivacyRoot`, Core v0.6.1 V2와 Cosmos v0.4 입금 계약을 지원합니다. React 테스트의 jsdom과 고정된 SDK의 ES 모듈 의존성을 모두 지원하려면 Node.js `^22.16.0 || >=24.0.0`와 npm이 필요합니다. Node.js 22.x 중 22.16 이상을 권장합니다.
 
 ### 2A. 이미 실행 중인 체인 테스트
 
@@ -203,7 +207,7 @@ CLAIRVEILJS_DIR=/absolute/path/to/clairveiljs-worktree npm run test:dapp
 
 - Chain profile dropdown
   - 기본 static config는 Cosmos/Keplr profile을 노출합니다.
-  - Target chain이 호환되는 privacy precompile을 제공하면 EVM/MetaMask profile을 선택적으로 추가할 수 있습니다.
+  - Target chain이 호환되는 privacy precompile을 제공하면 MetaMask 또는 Keplr를 사용하는 EVM 프로필을 추가할 수 있습니다.
   - 선택한 profile에 따라 connect 버튼도 하나만 보입니다.
 - Wallet Session
   - 현재 연결된 wallet 종류, account, signer check, copy account를 표시합니다.
@@ -292,7 +296,7 @@ DApp UI는 privacy 준비 로직을 직접 구현하지 않고 `clairveiljs/brow
 | `health()` | RPC `/status`, REST `/tree_state`, REST `/audit_config` |
 | `getBalances(address)` | REST `/cosmos/bank/v1beta1/balances/{address}` |
 | `buildBankSendSignDoc(...)` | REST account info, Keplr `signDirect` |
-| `evmNativeSendTransaction(...)` | MetaMask `eth_sendTransaction` |
+| `evmNativeSendTransaction(...)` | MetaMask 또는 Keplr EVM `eth_sendTransaction` |
 | `prepareDeposit(...)` | note material 생성. Cosmos는 `proverUrl`, exact canonical override 또는 injected provider에서 proof를 받고, EVM은 explicit provider contract를 유지한 뒤 Cosmos sign doc 또는 EVM precompile tx 생성 |
 | `scanWalletNotes(...)` | typed `privacy_scan`, DApp AES-GCM encrypted note store에 전체 cursor 저장, batch nullifier status 갱신 |
 | `prepareTransfer(...)` | note scan, planner, audit config, prover `/v1/prover/transfer`, disclosure payload, Cosmos sign doc 또는 EVM precompile tx 생성 |
@@ -320,7 +324,7 @@ DApp UI는 privacy 준비 로직을 직접 구현하지 않고 `clairveiljs/brow
 | REST `/cosmos/bank/v1beta1/balances/{address}` | transparent balance |
 | REST `/clairveil/privacy/v1/tree_state` | Merkle tree state |
 | REST `/clairveil/privacy/v1/privacy_scan` | `(height, global_sequence, output_index)` cursor를 사용하는 typed v2 note scan |
-| REST `/clairveil/privacy/v1/events` | event UI/disclosure lookup 및 legacy fallback |
+| REST `/clairveil/privacy/v1/events` | 이벤트 표시와 disclosure 조회 |
 | REST `/clairveil/privacy/v1/commitment/{commitment_hex}` | commitment metadata |
 | REST `POST /clairveil/privacy/v1/nullifiers` | 최대 1,000개 batch nullifier status |
 | REST `/clairveil/privacy/v1/commitment_paths` | exact-root Merkle witness snapshot |
@@ -348,7 +352,7 @@ Canonical Cosmos request는 versioned compressed receiver key, amount, asset ID,
 
 Cosmos Deposit은 canonical injected provider, exact canonical `depositProofUrl`, 호환 `proverAdapter.proveDeposit`, 또는 `proverUrl` 중 하나가 있으면 사용할 수 있습니다. EVM Deposit은 explicit legacy provider 또는 exact URL 없이는 비활성화됩니다.
 
-### Browser wallet APIs -> Keplr
+### Browser wallet APIs -> Keplr (Cosmos)
 
 Cosmos profile에서만 사용합니다.
 
@@ -359,9 +363,9 @@ Cosmos profile에서만 사용합니다.
 | `signArbitrary(chainId, address, message)` | Clairveil root message 서명 |
 | `signDirect(chainId, address, signDoc)` | bank/privacy tx 서명 |
 
-### Browser wallet APIs -> MetaMask
+### Browser wallet APIs -> MetaMask / Keplr (EVM)
 
-EVM profile에서만 사용합니다.
+EVM 프로필은 `transport`를 `"evm"`으로, `wallet`을 `"metamask"` 또는 `"keplr"`로 설정합니다. `keplrChainInfo` 등 Cosmos 전용 필드는 생략합니다.
 
 | API | 용도 |
 | --- | --- |
@@ -369,8 +373,9 @@ EVM profile에서만 사용합니다.
 | `wallet_switchEthereumChain` | 설정된 EVM chain으로 전환 |
 | `wallet_addEthereumChain` | 필요한 경우 chain 추가 |
 | `eth_requestAccounts` | account 연결 |
+| `eth_accounts` | 서명 요청 전후에 연결 계정 확인 |
 | `personal_sign` | Clairveil root message 서명 |
-| `eth_estimateGas` | MetaMask confirm 전에 gas estimate |
+| `eth_estimateGas` | 지갑 승인 전 가스 추정 |
 | `eth_sendTransaction` | public send / privacy precompile tx 전송 |
 | `eth_getTransactionReceipt` | tx receipt wait |
 
@@ -378,7 +383,7 @@ EVM profile에서만 사용합니다.
 
 ### Static/public DApp
 
-Static chain profile은 `/api/health`를 사용할 수 없을 때 browser가 실제로 읽는 `public/dapp-config.json`에 추가합니다. 현재 commit된 static 기본값은 Cosmos/Keplr profile만 노출합니다. Static 배포에서 EVM/MetaMask를 보이게 하려면 그 파일에 완전한 EVM profile을 추가하세요. Server-backed mode에서는 browser가 `/api/health`에 포함된 config를 사용합니다. `/api/config`은 진단용으로 같은 bare Web client config를 반환하지만 bootstrap source는 아니며, production verifier는 두 config payload가 다르면 배포를 거부합니다.
+Static chain profile은 `/api/health`를 사용할 수 없을 때 browser가 실제로 읽는 `public/dapp-config.json`에 추가합니다. 현재 commit된 static 기본값은 Cosmos/Keplr profile만 노출합니다. 정적 배포에서 EVM을 표시하려면 그 파일에 완전한 EVM profile을 추가하세요. Server-backed mode에서는 browser가 `/api/health`에 포함된 config를 사용합니다. `/api/config`은 진단용으로 같은 bare Web client config를 반환하지만 bootstrap source는 아니며, production verifier는 두 config payload가 다르면 배포를 거부합니다.
 
 아래는 필드를 설명하기 위한 JavaScript 예시입니다. 정적 호스팅에서는 대응하는 object를 `public/dapp-config.json`의 `chainProfiles`에 JSON 문법으로 넣으세요(따옴표로 감싼 key, `const`/`export`/주석/변수 참조 제외). `activeChainProfileId`도 JSON에서 설정합니다. 아래 Cosmos의 `keplrChainInfo(...)`는 `public/dapp-config.js` 내부 helper를 보여주는 것이므로 JSON에는 기존 파일처럼 완성된 wallet metadata object를 넣으세요. Source 예시만 수정해서는 runtime artifact가 바뀌지 않습니다.
 
@@ -506,10 +511,14 @@ npm start
 | `CLAIRVEIL_COSMOS_DENOM` / `CLAIRVEIL_EVM_DENOM` / `CLAIRVEIL_EVM_NATIVE_DENOM` | Transport별 minimal denom. Active transport 값이 `CLAIRVEIL_DENOM`보다 우선하며 EVM은 공통값 전에 native denom을 fallback으로 사용 |
 | `CLAIRVEIL_ACCOUNT_PREFIX` | transparent account prefix |
 | `CLAIRVEIL_SHIELDED_PREFIX` | shielded address prefix |
-| `CLAIRVEIL_EVM_RPC` | MetaMask/EVM JSON-RPC |
-| `CLAIRVEIL_EVM_CHAIN_ID` | MetaMask chain id, hex/decimal 가능 |
+| `CLAIRVEIL_EVM_RPC` | EVM JSON-RPC |
+| `CLAIRVEIL_EVM_CHAIN_ID` | EVM chain id, hex/decimal 가능 |
 | `CLAIRVEIL_EVM_PRIVACY_PRECOMPILE` | EVM privacy precompile address |
 | `CLAIRVEIL_EVM_DEPOSIT_MODE` / `CLAIRVEIL_EVM_NATIVE_DENOM` | `nonpayable` 또는 0.3.1 `payable-exact-value` deposit binding |
+| `CLAIRVEIL_LOCAL_SIGNER_BIN` / `CLAIRVEIL_LOCAL_SIGNER_HOME` | Cosmos와 EVM에서 공통으로 사용하는 로컬 서명자 실행 파일과 홈 디렉터리입니다. |
+| `CLAIRVEIL_LOCAL_SIGNER_KEYRING` | 계정 목록, 주소·노트 조회, 입금에 공통으로 적용합니다. 기본값은 `test`입니다. Cosmos는 `test` 키링에서만 서명자 홈의 `init-out` 계정 파일을 읽습니다. |
+| `CLAIRVEIL_EVM_LOCAL_SIGNER_CWD` | 로컬 EVM 서명자의 작업 디렉터리입니다. 기본값은 Core 저장소 경로입니다. |
+| `CLAIRVEIL_EVM_PRIVACY_ACCOUNT_PREFIX` / `CLAIRVEIL_EVM_SHIELDED_PREFIX` | 마루 EVM은 `maroo` / `clairs`로 설정합니다. 로컬 서명자는 `marood`의 `show-address`, `list-notes`, `deposit`에 `--privacy-derivation personal-sign-v1`을 전달합니다. |
 | `CLAIRVEIL_DAPP_ALLOW_LAN_SIGNING` / `CLAIRVEIL_DAPP_ALLOW_LAN_ADMIN` | local signing/admin helper를 LAN에 노출할 때만 명시적으로 `1`. 내장 prover proxy는 항상 loopback-only |
 
 Signer를 변경하는 local helper route는 DApp 요청 origin과 `Origin`이 정확히
@@ -536,7 +545,7 @@ Cosmos profile은 아래 조건을 만족해야 합니다.
 
 EVM profile은 아래 조건을 만족해야 합니다.
 
-- EVM JSON-RPC가 MetaMask에서 접근 가능해야 합니다.
+- 선택한 EVM 지갑에서 JSON-RPC에 접근할 수 있어야 합니다.
 - Host chain 쪽 Cosmos REST/RPC가 Clairveil privacy event/query surface를 제공해야 합니다.
 - EVM privacy precompile ABI가 ClairveilJS의 `IPrivacy` ABI와 호환되어야 합니다.
 - Profile의 `evmPrivacyPrecompileAddress`가 target chain이 공개한 fixed precompile address와 일치해야 합니다.
@@ -546,13 +555,17 @@ EVM profile은 아래 조건을 만족해야 합니다.
 
 현재 DApp은 임의의 EVM privacy ABI shape를 지원하지 않습니다. EVM Clairveil 지원 chain은 같은 privacy precompile ABI와 payload semantics를 사용해야 합니다.
 
-## Privacy flow
+## 기존 예제의 Privacy flow
+
+이 절은 별도 예제인 `public/app.js`의 동작을 설명합니다. 현재 커스터디 페이지는 커스터디에서 승인한 주소를 사용합니다. 커스터디의 개인 키는 선택한 체인 지갑이나 로컬 CLI 파생 모드와 독립적입니다.
+
+별도 EVM 예제는 SDK의 `client.signEvmPrivacyRoot({ provider, account })`를 사용합니다. 마루에서는 `personal-sign-v1`으로 차폐 주소를 파생하고 주소별로 암호화된 노트 캐시를 구분합니다.
 
 ### Setup Clairveil
 
 1. Wallet address와 transparent pubkey를 준비합니다.
 2. Clairveil root message를 만듭니다.
-3. Keplr `signArbitrary` 또는 MetaMask `personal_sign`으로 root message를 서명합니다. Wallet은 root signature를 내부에서 생성하지만 그 signature를 페이지에 반환합니다.
+3. EVM 프로필은 `personal_sign`으로 루트 메시지에 서명합니다. 마루 외의 Cosmos 프로필에서만 Keplr `signArbitrary`를 사용합니다. Wallet은 root signature를 내부에서 생성하지만 그 signature를 페이지에 반환합니다.
 4. 페이지에서 실행되는 ClairveilJS가 반환된 root signature로 `RootSeed`와 spend/view/disclosure private key material을 파생합니다. 따라서 이 값들은 페이지 JavaScript memory에 존재하며 wallet plugin 또는 Snap 내부에 격리되지 않습니다.
 5. shielded address와 disclosure pubkey를 계산한 뒤 v0.3.1 protocol preflight와 최초 note sync를 완료합니다. 설정한 REST endpoint 변경, scan cursor block-height rollback, encrypted cache backup/reset 복구를 UI에서 제공합니다. Preflight와 전체 sync가 끝나기 전에는 value-moving privacy action이 비활성화됩니다.
 
@@ -562,7 +575,7 @@ EVM profile은 아래 조건을 만족해야 합니다.
 2. ClairveilJS가 note, commitment, encrypted note를 만듭니다.
 3. 별도 DepositCircuit provider에서 proof를 받고 protocol preflight를 실행합니다.
 4. Cosmos면 `MsgDeposit` sign doc을 만들고 Keplr가 최종 fee를 확인·조정한 뒤 서명합니다.
-5. EVM이면 privacy precompile calldata를 만들고 MetaMask가 tx를 보냅니다. `payable-exact-value`에서는 amount를 tx `value`에 정확히 결합합니다.
+5. EVM이면 privacy precompile calldata를 만들고 선택한 지갑이 트랜잭션을 전송합니다. `payable-exact-value`에서는 amount를 tx `value`에 정확히 결합합니다.
 6. Wallet 승인 전에는 prepared network fee 또는 wallet-side fee estimate를 표시하고, 포함 후에는 체인의 실제 fee 차감 증거로 확정한 fee로 바꿉니다. Cosmos는 `AuthInfo`의 선언값이 아니라 ante-handler의 `tx.fee` 또는 fee `coin_spent` event를 사용하므로 fee를 걷지 않는 localnet은 `Actual 0uclair`로 표시합니다. Tx 포함 여부와 로컬 note 복구 상태는 따로 표시합니다. Cosmos는 prepared commitment와 encrypted note가 tx event에 정확히 있는지 먼저 검증하고, 두 transport 모두 encrypted cache에서 commitment가 발견되어야 복구 완료로 표시합니다.
 
 ### Transfer
@@ -596,7 +609,7 @@ EVM public send/deposit의 미확정 tx hash와 status는 reload 후에도 복�
 
 Disclosure Review는 현재 event 외에도 임의 tx hash 또는 붙여넣은 `shielded_transfer` event JSON을 user/self-view/local-admin audit plane으로 decode할 수 있습니다. 검증된 report는 plane, policy, output index, commitment, digest, `verified=true`를 함께 표시합니다. Verification failure는 `verified=false`를 표시하고 plaintext를 화면에 노출하지 않습니다.
 
-이 DApp은 note cache를 AES-GCM envelope로 browser `localStorage`에 저장합니다. 암호화 키는 wallet root signature material에서 HKDF로 파생하며 chain profile/account별로 분리됩니다. 기존 plaintext cache는 migration하지 않고 삭제한 뒤 `Reset & Rescan`을 요구합니다. 복호화할 수 없는 cache는 fail-closed하며 reset 전에 encrypted backup을 내려받을 수 있습니다. 이 cache는 chain에서 다시 만들 수 있는 데이터이며 wallet key backup을 대신하지 않습니다.
+이 DApp은 note cache를 AES-GCM envelope로 browser `localStorage`에 저장합니다. 암호화 키는 wallet root signature material에서 HKDF로 파생하며 chain profile/account별로 분리됩니다. 복호화할 수 없는 cache는 fail-closed하며 reset 전에 encrypted backup을 내려받을 수 있습니다. 이 cache는 chain에서 다시 만들 수 있는 데이터이며 wallet key backup을 대신하지 않습니다.
 
 별도 private Cosmos transaction fence가 손상되면 일반 transaction action은 계속 차단되고 public pending-state clear는 이 record를 건드리지 않습니다. `Reviewed privacy reset`은 Clairveil setup과 protocol preflight가 끝난 뒤에만 사용할 수 있습니다. Wallet owner는 다른 DApp tab을 닫고 정확한 chain/account의 Keplr activity와 explorer를 확인해 pending/submitted private transaction이 없음을 확인한 뒤 화면에 표시된 `RESET <chain-id> <account>` 문구를 정확히 입력해야 합니다. DApp은 account lock을 유지한 채 full typed scan을 수행하고 active reservation과 relay recovery가 모두 0인지 확인한 다음 exact encrypted reservation namespace만 초기화하며 exact private fence를 마지막에 삭제합니다. Scan, recovery, storage 단계가 하나라도 실패하면 fence를 fail-closed 상태로 유지합니다.
 
@@ -614,9 +627,9 @@ EVM private transfer/withdraw도 같은 account lock과 nonce preflight를 사�
 
 EVM public send/deposit는 account lock 안에서 설정된 RPC의 latest/pending account nonce를 조회하고 pending nonce를 지갑 요청에 명시합니다. 명시된 nonce가 이미 사용됐거나 nonce preflight가 실패하면 지갑 호출 전에 중단하며 새 pending marker를 만들지 않습니다. 지갑의 오래된 nonce 사용을 줄이지만 다른 앱의 동시 제출까지 막지는 못합니다. 지갑 호출 이후에는 명시적 거절(`4001`)만 해당 hashless attempt를 자동 해제합니다. `nonce too low`는 이미 포함된 거래의 재시도 오류일 수도 있어 미확정 상태로 유지합니다. 기존 hashless attempt는 지갑 내역과 체인 거래를 확인한 뒤 `Clear unresolved wallet attempt`에서 표시된 send/deposit 요청을 확인하여 해제합니다. 확인한 요청만 지우며 다른 거래 기록과 note reservation은 유지하고, 거래 취소나 재전송은 하지 않습니다.
 
-MetaMask를 열기 전에 SDK가 준비한 원본 deposit transaction(검증 metadata 포함), sender, 암호화 output 복구 필드를 chain/profile/account별 별도 AES-GCM store에 저장합니다. 공개 pending marker에는 불투명한 복구 record ID, attempt ID, tx hash/status만 기록하며 calldata나 note 데이터는 넣지 않습니다. 저장 실패 시 제출하지 않습니다. 같은 지갑을 연결하고 `Setup Clairveil`로 복구 record를 해제한 뒤 `Reconcile deposit tx`를 실행합니다. Reconcile은 거래를 재전송하지 않습니다.
+선택한 EVM 지갑을 열기 전에 SDK가 준비한 원본 deposit transaction(검증 metadata 포함), sender, 암호화 output 복구 필드를 chain/profile/account별 별도 AES-GCM store에 저장합니다. 공개 pending marker에는 불투명한 복구 record ID, attempt ID, tx hash/status만 기록하며 calldata나 note 데이터는 넣지 않습니다. 저장 실패 시 제출하지 않습니다. 같은 지갑을 연결하고 `Setup Clairveil`로 복구 record를 해제한 뒤 `Reconcile deposit tx`를 실행합니다. Reconcile은 거래를 재전송하지 않습니다.
 
-제출 직후 확인과 Reconcile 모두 원본 transaction과 sender를 SDK에 전달합니다. SDK client에 별도 finality policy가 없다면 샘플은 canonical block 1회 confirmation을 명시적으로 사용합니다. 이는 포함 증거이며 되돌릴 수 없는 finality 보장은 아닙니다. Receipt가 없거나 identity/event/finality 검증이 실패하면 pending fence를 유지합니다. Deposit은 포함 확인만으로 완료되지 않으며 소유한 encrypted note 복구까지 완료해야 합니다. 과거 hash-only record는 exact canonical `PrivacyDeposit` event, sender, 설정된 contract, commitment, amount/denom, scan note height를 대조합니다. 조회한 RPC calldata를 원래 준비 정보로 대입하지 않습니다. Note가 없으면 fence를 유지하고 `Reset & Rescan` 후 다시 reconcile합니다.
+제출 직후 확인과 Reconcile 모두 원본 transaction과 sender를 SDK에 전달합니다. SDK client에 별도 finality policy가 없다면 샘플은 canonical block 1회 confirmation을 명시적으로 사용합니다. 이는 포함 증거이며 되돌릴 수 없는 finality 보장은 아닙니다. Receipt가 없거나 identity/event/finality 검증이 실패하면 pending fence를 유지합니다. Deposit은 포함 확인만으로 완료되지 않으며 소유한 encrypted note 복구까지 완료해야 합니다. 거래 해시만으로 입금을 확정할 수 없습니다. 암호화된 원본 거래 준비 정보가 없거나 일치하지 않으면 대기 상태를 유지하고 재시도를 차단합니다. Note가 없으면 fence를 유지하고 `Reset & Rescan` 후 다시 reconcile합니다.
 
 ### Cosmos-EVM transfer 복구
 

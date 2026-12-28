@@ -12,7 +12,6 @@ import {
   isRelaySnapshotStructurallyReady,
   parsePersistedRelayWithdrawState,
   relayBroadcastTxHash,
-  relayPayloadNullifierLockKey,
   relayReservationStatus,
   relayPayloadNullifiers,
   relaySnapshotExpiresAtUnix,
@@ -32,7 +31,7 @@ test("relay submission coordinator coalesces concurrent and repeated payload att
     payload_hash: "ab".repeat(32),
     nullifier_hex: "cd".repeat(32),
   };
-  const lockKey = relayPayloadNullifierLockKey(payload);
+  const lockKeys = relayPayloadNullifiers(payload);
   const idempotencyKey = relaySubmissionIdempotencyKey(payload);
   let calls = 0;
   let release;
@@ -45,15 +44,23 @@ test("relay submission coordinator coalesces concurrent and repeated payload att
     return { txHash: "tx-a" };
   };
 
-  const first = coordinator.run(lockKey, idempotencyKey, submit);
-  const second = coordinator.run(lockKey, idempotencyKey, submit);
+  const first = coordinator.runMany(lockKeys, idempotencyKey, submit);
+  const second = coordinator.runMany(lockKeys, idempotencyKey, submit);
   await Promise.resolve();
   assert.equal(calls, 1);
   release();
   assert.deepEqual(await first, { txHash: "tx-a" });
   assert.deepEqual(await second, { txHash: "tx-a" });
-  assert.deepEqual(await coordinator.run(lockKey, idempotencyKey, submit), { txHash: "tx-a" });
+  assert.deepEqual(await coordinator.runMany(lockKeys, idempotencyKey, submit), { txHash: "tx-a" });
   assert.equal(calls, 1);
+});
+
+test("relay submission coordinator requires a lock set and an explicit idempotency key", async () => {
+  const coordinator = createRelaySubmissionCoordinator();
+  const submit = async () => assert.fail("invalid attempt reached submission");
+  await assert.rejects(coordinator.runMany("lock-a", "key-a", submit), /lock and idempotency keys are required/);
+  await assert.rejects(coordinator.runMany(["lock-a"], "", submit), /lock and idempotency keys are required/);
+  assert.equal(coordinator.has("lock-a"), false);
 });
 
 test("relay submission coordinator releases a failed preflight for retry", async () => {
@@ -62,12 +69,12 @@ test("relay submission coordinator releases a failed preflight for retry", async
     payload_hash: "ab".repeat(32),
     nullifier_hex: "cd".repeat(32),
   };
-  const lockKey = relayPayloadNullifierLockKey(payload);
+  const lockKeys = relayPayloadNullifiers(payload);
   const idempotencyKey = relaySubmissionIdempotencyKey(payload);
   let checks = 0;
   let submissions = 0;
-  const attempt = (checkNullifiers) => coordinator.run(
-    lockKey,
+  const attempt = (checkNullifiers) => coordinator.runMany(
+    lockKeys,
     idempotencyKey,
     (markSubmissionStarted) => submitRelayAfterNullifierPreflight({
       payload,
@@ -87,7 +94,7 @@ test("relay submission coordinator releases a failed preflight for retry", async
     }),
     /nullifier status is unavailable/,
   );
-  assert.equal(coordinator.has(lockKey), false);
+  assert.equal(coordinator.has(lockKeys[0]), false);
 
   assert.deepEqual(await attempt(async (nullifiers) => {
     checks += 1;
@@ -104,7 +111,7 @@ test("relay submission coordinator retains a lock after submission starts", asyn
   let calls = 0;
 
   await assert.rejects(
-    () => coordinator.run(lockKey, idempotencyKey, async (markSubmissionStarted) => {
+    () => coordinator.runMany([lockKey], idempotencyKey, async (markSubmissionStarted) => {
       calls += 1;
       markSubmissionStarted();
       throw new Error("broadcast outcome unknown");
@@ -114,7 +121,7 @@ test("relay submission coordinator retains a lock after submission starts", asyn
   assert.equal(coordinator.has(lockKey), true);
 
   await assert.rejects(
-    () => coordinator.run(lockKey, idempotencyKey, async () => {
+    () => coordinator.runMany([lockKey], idempotencyKey, async () => {
       calls += 1;
       return "second submission";
     }),
@@ -130,8 +137,8 @@ test("relay submission coordinator releases only an explicit post-boundary rejec
   let calls = 0;
 
   await assert.rejects(
-    () => coordinator.run(
-      lockKey,
+    () => coordinator.runMany(
+      [lockKey],
       idempotencyKey,
       async (markSubmissionStarted, markSubmissionRejected) => {
         calls += 1;
@@ -144,7 +151,7 @@ test("relay submission coordinator releases only an explicit post-boundary rejec
   );
   assert.equal(coordinator.has(lockKey), false);
   assert.equal(
-    await coordinator.run(lockKey, idempotencyKey, async () => {
+    await coordinator.runMany([lockKey], idempotencyKey, async () => {
       calls += 1;
       return "retried";
     }),
@@ -155,14 +162,14 @@ test("relay submission coordinator releases only an explicit post-boundary rejec
 
 test("relay submission lock uses only the canonical withdraw nullifier", () => {
   const nullifier = "aa".repeat(32);
-  const lockKey = relayPayloadNullifierLockKey({
+  const lockKeys = relayPayloadNullifiers({
     nullifier_hex: `0x${nullifier.toUpperCase()}`,
     inputs: [
       { nullifier_hex: "bb".repeat(32) },
     ],
   });
 
-  assert.equal(lockKey, nullifier);
+  assert.deepEqual(lockKeys, [nullifier]);
   assert.throws(
     () => relayPayloadNullifiers({
       nullifier_hex: nullifier,
@@ -227,8 +234,8 @@ test("relay submission locks same inputs before nullifier preflight and rejects 
   const submitStarted = new Promise((resolve) => {
     startedSubmit = resolve;
   });
-  const attempt = (payload) => coordinator.run(
-    relayPayloadNullifierLockKey(payload),
+  const attempt = (payload) => coordinator.runMany(
+    relayPayloadNullifiers(payload),
     relaySubmissionIdempotencyKey(payload),
     () => submitRelayAfterNullifierPreflight({
       payload,
@@ -263,20 +270,20 @@ test("relay submission coordinator never evicts an in-flight attempt", async () 
   const gate = new Promise((resolve) => {
     release = resolve;
   });
-  const first = coordinator.run("lock-a", "aa".repeat(32), async () => {
+  const first = coordinator.runMany(["lock-a"], "aa".repeat(32), async () => {
     await gate;
     return "first";
   });
   await Promise.resolve();
 
   await assert.rejects(
-    () => coordinator.run("lock-b", "bb".repeat(32), async () => "second"),
+    () => coordinator.runMany(["lock-b"], "bb".repeat(32), async () => "second"),
     /capacity is exhausted by in-flight requests/,
   );
   assert.equal(coordinator.has("lock-a"), true);
   release();
   assert.equal(await first, "first");
-  assert.equal(await coordinator.run("lock-b", "bb".repeat(32), async () => "second"), "second");
+  assert.equal(await coordinator.runMany(["lock-b"], "bb".repeat(32), async () => "second"), "second");
 });
 
 function proofReadyReservation() {

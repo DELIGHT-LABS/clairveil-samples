@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawnRouteServer } from "./helpers/route-server.js";
 import { once } from "node:events";
 import { createServer as createHttpServer, request as createHttpRequest } from "node:http";
 import { createServer as createTcpServer } from "node:net";
@@ -161,8 +161,7 @@ function rawHttpRequest({ port, path, method = "GET", headers = {}, body = "" })
 
 test("malformed Host receives a bounded 400 without terminating the DApp server", async () => {
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -201,8 +200,7 @@ test("malformed Host receives a bounded 400 without terminating the DApp server"
 test("noncanonical prover request targets return canonical 404 without upstream work", async () => {
   const prover = await startDummyProver();
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -274,8 +272,7 @@ test("noncanonical prover request targets return canonical 404 without upstream 
 
 test("blank prover upstreams return canonical unavailable errors without terminating the server", async () => {
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -345,8 +342,7 @@ test("blank legacy bearer alias falls back to the standard prover token", async 
   try {
     for (const entry of cases) {
       const port = await freePort();
-      const child = spawn(process.execPath, ["server.js"], {
-        cwd: new URL("..", import.meta.url),
+      const child = spawnRouteServer({
         env: {
           ...process.env,
           PORT: String(port),
@@ -397,8 +393,7 @@ test("DApp rejects every cleartext non-loopback prover upstream before listening
   ];
   for (const name of cases) {
     const port = await freePort();
-    const child = spawn(process.execPath, ["server.js"], {
-      cwd: new URL("..", import.meta.url),
+    const child = spawnRouteServer({
       env: {
         ...process.env,
         PORT: String(port),
@@ -436,8 +431,7 @@ test("DApp rejects unsafe URL components for every private prover upstream befor
   ];
   for (const [name, endpoint] of cases) {
     const port = await freePort();
-    const child = spawn(process.execPath, ["server.js"], {
-      cwd: new URL("..", import.meta.url),
+    const child = spawnRouteServer({
       env: {
         ...process.env,
         PORT: String(port),
@@ -466,8 +460,7 @@ test("DApp rejects unsafe URL components for every private prover upstream befor
 
 test("DApp exposes config, health, and bundled frontend assets", async () => {
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -557,8 +550,7 @@ test("health gateway bounds admission and aborts upstream work on timeout or dis
     // Intentionally never respond. The DApp must abort this request itself.
   });
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -625,8 +617,7 @@ test("health gateway rejects oversized upstream JSON before parsing", async () =
     res.end(largeBody);
   });
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -667,8 +658,7 @@ test("health gateway rejects oversized upstream JSON before parsing", async () =
 
 test("local signer mutation routes require exact same-origin JSON requests", async () => {
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -742,8 +732,7 @@ test("an explicit LAN bind keeps rewritten local browser endpoints in the CSP", 
     return;
   }
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -795,8 +784,7 @@ test("the bundled prover proxy remains loopback-only even when a legacy LAN opt-
   }
   const prover = await startDummyProver();
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -869,8 +857,7 @@ test("LAN config keeps an explicit HTTPS prover while hiding the local proxy cap
     return;
   }
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -904,8 +891,7 @@ test("LAN config keeps an explicit HTTPS prover while hiding the local proxy cap
 
 test("DApp exposes EVM profile only when EVM transport is active", async () => {
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -975,8 +961,7 @@ test("DApp proxies same-origin prover requests for browser SDK flows", async () 
     proof_hex: "aa",
     note_commitment_hex: "33".repeat(32),
   });
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -1155,8 +1140,7 @@ test("canonical deposit proxy rejects commitment, proof-frame, and duplicate-key
     }));
   });
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -1219,8 +1203,7 @@ test("canonical prover proxy rejects duplicate JSON keys for every non-deposit p
     res.end(`{"version":"v1","proof":{"version":"${canary}"},"proof":{"version":"batch-transfer-proof-v1","request_payload_hash":"${payloadHash}","proof":"AA=="}}`);
   });
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -1303,8 +1286,7 @@ test("local prover proxy preserves the canonical error, media, encoding, and bod
     res.end("private upstream failure details");
   });
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -1497,8 +1479,7 @@ test("local prover proxy preserves the canonical error, media, encoding, and bod
 test("local prover proxy times out or cancels incomplete request bodies and releases capacity", async () => {
   const prover = await startDummyProver();
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -1626,8 +1607,7 @@ test("local prover proxy aborts upstream work after the browser disconnects", as
     }));
   });
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -1702,8 +1682,7 @@ test("local prover proxy rejects upstream redirects without forwarding the witne
     res.end();
   });
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -1775,8 +1754,7 @@ test("local prover proxy bounds and validates responses and redacts upstream err
     res.end("private witness and prover internals must not escape");
   });
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -1841,8 +1819,7 @@ test("local prover proxy bounds and validates responses and redacts upstream err
 
 test("DApp disables local-only backend routes outside local test mode", async () => {
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),
@@ -1972,8 +1949,7 @@ test("public DApp mode rejects a missing origin and cleartext browser endpoint",
   ];
   for (const { overrides, expected } of cases) {
     const port = await freePort();
-    const child = spawn(process.execPath, ["server.js"], {
-      cwd: new URL("..", import.meta.url),
+    const child = spawnRouteServer({
       env: {
         ...process.env,
         PORT: String(port),

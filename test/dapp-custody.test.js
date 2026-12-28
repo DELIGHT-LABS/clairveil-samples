@@ -1002,19 +1002,26 @@ async function connectEvm(f) {
   f.$('keplrSendAmount').value = '3'; f.$('keplrSendRecipient').value = '0x' + '12'.repeat(20);
 }
 
+function announceMetaMask(page, request) {
+  const detail = { info: { rdns: 'io.metamask' }, provider: { request } };
+  page.addEventListener('eip6963:requestProvider', () => {
+    page.dispatchEvent(new page.CustomEvent('eip6963:announceProvider', { detail }));
+  });
+}
+
 test('invalid addresses, preflight failures and explicit wallet rejection leave no persistent send lock', async t => {
   const m = await chainModule(t);
   for (const failure of ['address', 'preflight', 'rejected']) {
     const shared = sharedBrowserState(), f = await mount(t, { ...shared, chainActions: m });
     await connectEvm(f);
     let sends = 0;
-    f.dom.window.ethereum = { isMetaMask: true, request: async ({ method }) => {
+    announceMetaMask(f.dom.window, async ({ method }) => {
       if (failure === 'preflight') throw new Error('Read RPC unavailable');
       if (method === 'eth_chainId') return '0x32f';
       if (method === 'eth_accounts') return ['synthetic-wallet'];
       sends++; throw Object.assign(new Error('User rejected'), { code: 4001 });
-    } };
-    await m.selectMetaMaskProvider(f.dom.window);
+    });
+    m.bindEvmProvider(f.dom.window, await m.selectEvmProvider(f.dom.window));
     if (failure === 'address') f.$('keplrSendRecipient').value = 'invalid-recipient';
     await f.click('sendFromKeplr');
     assert.equal(sends, failure === 'rejected' ? 1 : 0);
@@ -1030,13 +1037,13 @@ test('a lost wallet broadcast reply stays blocked across reloads', async t => {
   const m = await chainModule(t), shared = sharedBrowserState();
   const f = await mount(t, { ...shared, chainActions: m }); await connectEvm(f);
   const key = 'clairveil:public-send:eip155:815:synthetic-wallet';
-  f.dom.window.ethereum = { isMetaMask: true, request: async ({ method }) => {
+  announceMetaMask(f.dom.window, async ({ method }) => {
     if (method === 'eth_chainId') return '0x32f';
     if (method === 'eth_accounts') return ['synthetic-wallet'];
     assert.deepEqual(JSON.parse(shared.storage.getItem(key)), { status: 'unknown' }, 'persist before wallet dispatch');
     throw new Error('Lost provider reply');
-  } };
-  await m.selectMetaMaskProvider(f.dom.window);
+  });
+  m.bindEvmProvider(f.dom.window, await m.selectEvmProvider(f.dom.window));
   await f.click('sendFromKeplr');
   assert.equal(f.$('sendFromKeplr').disabled, true);
   const reloaded = await mount(t, shared); await connectEvm(reloaded);
@@ -1180,7 +1187,7 @@ async function chainModule(t) {
   const temporary = await mkdtemp(path.join(root, '.react-test-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));
   const outfile = path.join(temporary, 'chain.mjs');
-  await build({ stdin: { contents: `export { selectMetaMaskProvider } from './public/metamask-provider.js'; export { sendTransparent } from './public/sample-chain-actions.js'; export { broadcastCustodyCosmos } from './public/custody-wallet.js'; export { TxRaw, TxBody, AuthInfo } from 'cosmjs-types/cosmos/tx/v1beta1/tx.js'; export { MsgSend } from 'cosmjs-types/cosmos/bank/v1beta1/tx.js'; export { toBech32 } from '@cosmjs/encoding';`, resolveDir: root },
+  await build({ stdin: { contents: `export { bindEvmProvider, selectEvmProvider } from './public/evm-provider.js'; export { sendTransparent } from './public/sample-chain-actions.js'; export { broadcastCustodyCosmos } from './public/custody-wallet.js'; export { TxRaw, TxBody, AuthInfo } from 'cosmjs-types/cosmos/tx/v1beta1/tx.js'; export { MsgSend } from 'cosmjs-types/cosmos/bank/v1beta1/tx.js'; export { toBech32 } from '@cosmjs/encoding';`, resolveDir: root },
     outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', alias: await custodySdkAliases() });
   return import(pathToFileURL(outfile));
 }
@@ -1316,4 +1323,30 @@ test('unavailable custody window leaves the action retryable without dispatching
   await f.click('signSession'); assert.equal(f.app.runtime.calls.length, 0); assert.equal(f.$('signSession').disabled, false);
   assert.equal(f.app.runtime.session.state.uncertain, false); assert.equal(f.app.runtime.session.state.operation, null);
   assert.match(f.$('custodyError').textContent, /Extension unavailable/);
+});
+
+test('explicit Keplr EVM connection is retained for custody reconnect, then disconnect restores the MetaMask default', async t => {
+  const choices = [];
+  const f = await mount(t, { createRuntime: args => {
+    const runtime = runtimeFixture(args);
+    runtime.connectWallet = choice => { choices.push(choice); return runtime.session.connectWallet(); };
+    return runtime;
+  } });
+  change(f, 'dappChainSelect', 'evm');
+  assert.equal(f.$('connectKeplr').disabled, false);
+  assert.match(f.$('connectKeplr').textContent, /Keplr.*EVM/);
+  await f.click('connectKeplr');
+  assert.deepEqual(choices, ['keplr']);
+  assert.equal(f.$('sessionWallet').textContent, 'Keplr');
+  assert.equal(f.$('connectWallet').disabled, true);
+  await f.click('signSession'); await f.app.runtime.session.refresh();
+  await f.click('setupKeplrPrivacy');
+  assert.equal(f.$('keplrShieldedAddress').textContent, 'clairs1qqqqqqqq');
+  f.app.runtime.provider.invalidate();
+  await f.click('signSession'); await f.app.runtime.session.refresh();
+  assert.deepEqual(choices, ['keplr', 'keplr']);
+  await f.click('disconnectWallet');
+  await f.click('signSession');
+  assert.deepEqual(choices, ['keplr', 'keplr', 'metamask']);
+  assert.equal(f.$('sessionWallet').textContent, 'MetaMask');
 });
