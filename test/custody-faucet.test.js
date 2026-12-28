@@ -1,5 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import vm from 'node:vm';
+import { createRelayAccountSubmissionSerializer, trackedEvmSubmissionOutcome } from '../server-relay-submission.js';
 import { faucetMatchesProfile, faucetAmount, requestSampleFaucet } from '../public/sample-faucet.js';
 
 const profile = { transport: 'cosmos', chainId: 'synthetic-1', denom: 'uclair' };
@@ -14,6 +21,79 @@ function response(url, value, status = 200) {
   const result = new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
   Object.defineProperty(result, 'url', { value: url }); return result;
 }
+
+// Run the real route and signer queue against a synthetic wallet and disposable CLI processes.
+const server = await readFile(new URL('../server.js', import.meta.url), 'utf8');
+function faucetRoute(transport, overrides) {
+  const section = (start, end) => server.slice(server.indexOf(start), server.indexOf(end, server.indexOf(start)));
+  const handle = vm.runInNewContext([
+    section('function isEvmTransport(', 'function buildKeplrChainInfo('),
+    section('function httpError(', 'function readBody('),
+    section('function validateAccount(', 'function evmDefaultSigner('),
+    section('function validateTxHashHex(', 'async function runAuditorMaterial('),
+    section('function localSignerSubmissionEvidence(', 'async function queryBalances('),
+    section('async function sendEvmFaucet(', 'function configuredBrowserHostname('),
+    'handleApi'
+  ].join('\n'), {
+    config: { transport, accountPrefix: 'clair', denom: 'uclair' },
+    assertLocalTestBackendAllowed() {}, assertSignerMutationAllowed() {},
+    readBody: req => req.body, sendJson: (res, status, body) => Object.assign(res, { status, body }),
+    cosmosAccountNames: new Set(['alice']), evmDefaultSignerAccounts: [{ name: 'dev0' }, { name: 'dev1' }],
+    relayAccountSubmissionSerializer: createRelayAccountSubmissionSerializer(),
+    ClairveilError: class extends Error {}, ClairveilErrorCode: { INVALID_ARGUMENT: 'INVALID_ARGUMENT' },
+    process: { env: {} }, readEnvFile: async () => ({}), coreRoot: '/synthetic',
+    queryBalances: async () => ({}), queryEvmNativeBalance: async () => ({}),
+    isEvmAddress: value => /^0x[0-9a-f]{40}$/.test(value), JsonRpcProvider: class {}, trackedEvmSubmissionOutcome,
+    ...overrides
+  });
+  return async (url, options) => {
+    const res = {};
+    await handle({ method: 'POST', body: JSON.parse(options.body) }, res, { pathname: '/api/faucet' });
+    return response(url, res.body, res.status);
+  };
+}
+
+test('EVM faucet defaults to dev0 and returns a wallet-compatible transaction hash', async t => {
+  browserLocation(t);
+  const evm = { ...profile, transport: 'evm', evmChainId: '0x32f' };
+  const hash = '0x' + 'ab'.repeat(32), signers = [];
+  const fetchImpl = faucetRoute('evm', {
+    evmWalletForLocalSigner: name => ({ connect: () => ({ sendTransaction: async () => { signers.push(name); return { hash }; } }) }),
+    evmJsonRpc: async (method, [transactionHash]) => ({ transactionHash, status: '0x1' })
+  });
+  const result = await requestSampleFaucet({ configuration: { ...configuration, ...evm }, profile: evm, amount: '1',
+    actor: { address: '0x' + '12'.repeat(20) }, beforeDispatch() {}, fetchImpl });
+  assert.deepEqual(signers, ['dev0']);
+  assert.equal(result.hash, hash);
+  assert.equal(result.confirmed, true);
+});
+
+test('a missing Cosmos faucet executable releases both the account and client, a started CLI stays fenced', async t => {
+  browserLocation(t);
+  const signers = [];
+  const fetchImpl = faucetRoute('cosmos', {
+    spawn: (_, args) => {
+      signers.push(args[3]);
+      return signers.length === 1 ? spawn(join(tmpdir(), randomUUID())) : spawn(process.execPath, ['-e', 'process.exit(1)']);
+    }
+  });
+  const submit = () => requestSampleFaucet({ configuration, profile, amount: '1',
+    actor: { address: 'clair1' + 'a'.repeat(32) }, beforeDispatch() {}, fetchImpl });
+  await assert.rejects(submit(), error => error.faucetNotStarted === true);
+  await assert.rejects(submit(), error => !error.faucetNotStarted && /exited with code 1/.test(error.responseBody.error));
+  await assert.rejects(submit(), error => !error.faucetNotStarted && /unresolved/.test(error.responseBody.error));
+  assert.deepEqual(signers, ['alice', 'alice']);
+});
+
+test('ambiguous errors never qualify as a pre-launch faucet failure', async t => {
+  browserLocation(t);
+  const failure = { code: 'FAUCET_CLI_NOT_STARTED', error: 'unable to start CLI' };
+  for (const [status, body] of [[400, { error: 'ENOENT' }], [500, failure], [400, { ...failure, txHash: 'a'.repeat(64) }],
+    [400, { ...failure, rpcInvoked: true }]]) {
+    await assert.rejects(requestSampleFaucet({ configuration, profile, actor, amount: '1', beforeDispatch() {},
+      fetchImpl: async url => response(url, body, status) }), error => !error.faucetNotStarted && !error.faucetRejected);
+  }
+});
 
 test('faucet decimal inputs retain exact base units and reject excess precision', () => {
   assert.equal(faucetAmount('0.000000000000001', 18, 'uclair'), '1000uclair');

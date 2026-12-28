@@ -1823,6 +1823,7 @@ async function runClairveild(args, options = {}) {
       cwd: coreRoot,
       timeout: timeoutMs
     });
+    if (options.onSpawn) child.once("spawn", options.onSpawn);
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", chunk => {
@@ -2264,7 +2265,7 @@ async function sendEvmFaucet({
     value: amount.amount.toString(),
     gasLimit: 21000
   });
-  const txHash = validateTxHashHex(tx.hash);
+  const txHash = `0x${validateTxHashHex(tx.hash).toLowerCase()}`;
   const evidence = localSignerSubmissionEvidence(txHash);
   recordSubmissionEvidence(evidence);
   const receipt = await waitForEvmReceipt(txHash);
@@ -2402,7 +2403,7 @@ async function handleApi(req, res, url) {
       const body = await readBody(req);
       const rawRecipient = String(body.recipient || "").trim();
       const amount = normalizeFaucetAmount(body.amount);
-      const from = validateAccount(body.from ?? "alice");
+      const from = validateAccount(body.from ?? (isEvmTransport() ? "dev0" : "alice"));
 
       if (isEvmTransport()) {
         const recipient = validateEvmAddress(rawRecipient);
@@ -2451,7 +2452,7 @@ async function handleApi(req, res, url) {
           markSubmissionOutcomeUnknown,
           recordSubmissionEvidence,
         ) => {
-          markSubmissionStarted();
+          let started = false;
           const result = await runClairveild([
             "tx", "bank", "send", from, recipient, amount.funded,
             "--from", from,
@@ -2463,7 +2464,18 @@ async function handleApi(req, res, url) {
             "--gas-prices", config.gasPrices,
             "--yes",
             "--output", "json"
-          ]);
+          ], {
+            onSpawn() {
+              started = true;
+              markSubmissionStarted();
+            }
+          }).catch(cause => {
+            // After spawn even a CLI error can follow a successful broadcast.
+            if (started) throw cause;
+            throw Object.assign(new Error("Faucet CLI did not start.", { cause }), {
+              code: cause.code, clairveilCode: "FAUCET_CLI_NOT_STARTED"
+            });
+          });
           const tracked = recordReturnedCosmosSubmissionEvidence(
             result.json,
             recordSubmissionEvidence,

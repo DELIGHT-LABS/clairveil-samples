@@ -10,6 +10,11 @@ const statusLabels = { awaiting_approval: 'Custody approval pending', preparing:
   submission_unknown: 'Submission unknown; inspect and reconcile', reconciliation_required: 'Chain reconciliation required',
   confirmed: 'Chain effects confirmed by custody', completed: 'Completed', cancelled: 'Cancelled', failed: 'Failed; inspect custody', expired: 'Expired; inspect reservations' };
 
+function isSettledEvmReceipt(receipt, hash) {
+  return typeof receipt?.transactionHash === 'string' && receipt.transactionHash.toLowerCase() === hash.toLowerCase()
+    && ['0x0', '0x1'].includes(receipt.status);
+}
+
 export function startSampleCustody({ createRuntime, browser = window, document = browser.document,
   loadProfiles = () => fetchBoundedJson('/custody-profiles.json', { maxBytes: 65536, timeoutMs: 5000 }),
   loadServerConfig = () => fetchBoundedJson('/api/config', { maxBytes: 65536, timeoutMs: 5000 }), requestFaucet = requestSampleFaucet,
@@ -433,22 +438,27 @@ export function startSampleCustody({ createRuntime, browser = window, document =
         if (!current()) return;
         serverConfig = configuration;
         if (!faucetMatchesProfile(configuration, selectedProfile)) throw new Error('Faucet is unavailable for the selected chain.');
+        const pending = { status: 'unknown' };
         let result;
         try {
           result = await requestFaucet({ configuration, profile: selectedProfile, actor,
             amount: $('keplrFaucetAmount').value.trim(), signal: publicController.signal,
             beforeDispatch: () => {
               if (!current()) throw new Error('Connection changed; faucet request stopped.');
-              browser.localStorage.setItem(key, JSON.stringify({ status: 'unknown' })); faucetRecord = { status: 'unknown' }; render();
+              browser.localStorage.setItem(key, JSON.stringify(pending)); faucetRecord = pending; render();
             } });
         } catch (cause) {
-          if (cause?.faucetRejected === true) browser.localStorage.removeItem(key);
+          if (cause?.faucetNotStarted === true) {
+            if (browser.localStorage.getItem(key) === JSON.stringify(pending)) browser.localStorage.removeItem(key);
+          } else if (cause?.faucetRejected === true) browser.localStorage.removeItem(key);
           else if (/^[a-f0-9]{64}$/.test(cause?.hash)) {
             browser.localStorage.setItem(key, JSON.stringify({ status: 'unknown', hash: cause.hash, amount: cause.amount }));
           }
           if (current()) {
             faucetRecord = readPendingRecord(key);
-            if (cause?.faucetRejected === true) {
+            if (cause?.faucetNotStarted === true && !faucetRecord) {
+              text('keplrFaucetHash', null); text('keplrFaucetSent', 'Not submitted');
+            } else if (cause?.faucetRejected === true) {
               text('keplrFaucetHash', cause.hash); text('keplrFaucetSent', 'Rejected by chain');
             }
           }
@@ -471,7 +481,7 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     let settled = false, successful = false;
     if (profile.transport === 'evm') {
       const receipt = await connectedMetaMaskProvider(browser).request({ method: 'eth_getTransactionReceipt', params: [record.hash] });
-      settled = receipt?.transactionHash?.toLowerCase() === record.hash.toLowerCase() && ['0x0', '0x1'].includes(receipt.status);
+      settled = isSettledEvmReceipt(receipt, record.hash);
       successful = receipt?.status === '0x1';
     } else {
       const response = await fetchJson(`/cosmos-rest/cosmos/tx/v1beta1/txs/${encodeURIComponent(record.hash)}`, { maxBytes: 2097152, timeoutMs: 10000 });
@@ -524,7 +534,7 @@ export function startSampleCustody({ createRuntime, browser = window, document =
     let settled;
     if (profile.transport === 'evm') {
       const receipt = await connectedMetaMaskProvider(browser).request({ method: 'eth_getTransactionReceipt', params: [record.hash] });
-      settled = receipt && ['0x0', '0x1'].includes(receipt.status);
+      settled = isSettledEvmReceipt(receipt, record.hash);
     } else {
       const result = await fetchJson(`/cosmos-rest/cosmos/tx/v1beta1/txs/${encodeURIComponent(record.hash)}`, { maxBytes: 2097152, timeoutMs: 10000 });
       settled = result.tx_response?.txhash?.toLowerCase() === record.hash.toLowerCase() && /^\d+$/.test(String(result.tx_response.height)) && BigInt(result.tx_response.height) > 0n;
