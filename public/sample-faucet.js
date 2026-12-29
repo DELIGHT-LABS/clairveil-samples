@@ -33,6 +33,11 @@ export async function requestSampleFaucet({ configuration, profile, actor, amoun
         body: JSON.stringify({ recipient: actor.address, amount: requested }) }) });
   } catch (cause) {
     const evidence = cause.responseBody;
+    // Only the exact pre-launch response can release a request with no hash.
+    if (profile.transport === 'cosmos' && cause.httpStatus === 400 && evidence?.code === 'FAUCET_CLI_NOT_STARTED'
+      && typeof evidence.error === 'string' && Object.keys(evidence).length === 2) {
+      throw Object.assign(new Error('Faucet CLI did not start. Check the local signer before retrying.'), { faucetNotStarted: true });
+    }
     if (profile.transport === 'cosmos' && cause.httpStatus === 400 && evidence?.checkTxRejected === true
       && evidence.rpcInvoked === true && Number.isSafeInteger(evidence.txCode) && evidence.txCode > 0
       && typeof evidence.txHash === 'string' && /^[0-9a-fA-F]{64}$/.test(evidence.txHash)) {

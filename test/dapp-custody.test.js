@@ -537,6 +537,19 @@ function faucetHttp(t, respond) {
   } });
 }
 
+test('a confirmed faucet CLI launch failure permits explicit retry after reload', async t => {
+  const shared = sharedBrowserState(); let posts = 0;
+  const overrides = { ...shared, loadServerConfig: async () => faucetConfig(profiles.cosmos),
+    requestFaucet: faucetHttp(t, () => { posts++; return { status: 400,
+      body: { code: 'FAUCET_CLI_NOT_STARTED', error: 'unable to start CLI' } }; }) };
+  const f = await mount(t, overrides); await f.click('connectKeplr'); await f.click('fundKeplr'); await waitForSend(f);
+  assert.equal(f.$('fundKeplr').disabled, false);
+  assert.equal(f.$('keplrFaucetSent').textContent, 'Not submitted');
+  const reloaded = await mount(t, overrides); await reloaded.click('connectKeplr');
+  assert.equal(reloaded.$('fundKeplr').disabled, false); assert.equal(posts, 1);
+  await reloaded.click('fundKeplr'); await waitForSend(reloaded); assert.equal(posts, 2);
+});
+
 test('HTTP faucet rejection releases the main UI and survives reconnect/reload without automatic funding', async t => {
   const shared = sharedBrowserState(), hash = 'b'.repeat(64); let posts = 0;
   const requestFaucet = faucetHttp(t, request => {
@@ -1031,6 +1044,32 @@ test('invalid addresses, preflight failures and explicit wallet rejection leave 
     const reloaded = await mount(t, shared); await connectEvm(reloaded);
     assert.equal(reloaded.$('sendFromKeplr').disabled, false, `${failure} survives reload without a false pending send`);
   }
+});
+
+test('EVM public send stays pending until a final receipt matches the submitted hash', async t => {
+  const { bindEvmProvider, selectEvmProvider } = await import('../public/evm-provider.js');
+  const shared = sharedBrowserState(), key = 'clairveil:public-send:eip155:815:synthetic-wallet';
+  const hash = '0x' + 'ab'.repeat(32), pending = JSON.stringify({ status: 'submitted', hash });
+  shared.storage.setItem(key, pending);
+  const f = await mount(t, shared);
+  await connectEvm(f);
+  let receipt;
+  f.dom.window.keplr = { ethereum: { request: async ({ method, params }) => {
+    assert.equal(method, 'eth_getTransactionReceipt');
+    assert.deepEqual(params, [hash]);
+    return receipt;
+  } } };
+  bindEvmProvider(f.dom.window, await selectEvmProvider(f.dom.window, 'keplr'));
+  for (receipt of [{ transactionHash: '0x' + '12'.repeat(32), status: '0x1' }, { status: '0x0' },
+    { transactionHash: hash, status: '0x2' }]) {
+    await f.click('reconcileKeplrSend');
+    assert.equal(shared.storage.getItem(key), pending);
+    assert.equal(f.$('sendFromKeplr').disabled, true);
+  }
+  receipt = { transactionHash: '0x' + 'AB'.repeat(32), status: '0x1' };
+  await f.click('reconcileKeplrSend');
+  assert.equal(shared.storage.getItem(key), null);
+  assert.equal(f.$('sendFromKeplr').disabled, false);
 });
 
 test('a lost wallet broadcast reply stays blocked across reloads', async t => {
