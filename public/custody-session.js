@@ -203,9 +203,14 @@ export function createCustodySession({ client, provider, wallet, profile, onChan
   const refreshConfirmedBalance = async check => { if (balanceReadDue()) await readBalances(check, true); };
   return {
     get state() { return { ...state }; },
-    connectWallet: () => run(async check => {
+    connectWallet: choice => run(async check => {
       if (state.actor) throw new Error('이미 연결된 일반 지갑입니다.');
-      const actor = await wallet.connect(); check();
+      const actor = await wallet.connect(choice, () => {
+        // An interrupted first connection may retry without resetting custody.
+        if (state.actor) provider.invalidate();
+        else revision++;
+      });
+      check();
       if (actor.namespace !== (profile.transport === 'cosmos' ? 'cosmos' : 'eip155') || actor.chainId !== (profile.transport === 'cosmos' ? profile.chainId : profile.evmChainId)) throw new Error('선택한 로컬 체인과 지갑이 일치하지 않습니다.');
       state.actor = actor; return actor;
     }),

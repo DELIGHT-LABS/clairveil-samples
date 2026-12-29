@@ -2,6 +2,9 @@ import { renderDappMarkup } from "./helpers/react-view.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { runInNewContext } from "node:vm";
+import { walletStorageScope } from "../public/browser-storage-scope.js";
+import { EncryptedLocalStorageNoteStore } from "../public/encrypted-note-store.js";
 
 const appSource = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
 const browserProfileSource = await readFile(new URL("../public/browser-profile.js", import.meta.url), "utf8");
@@ -20,6 +23,98 @@ const readmeSource = await readFile(new URL("../README.md", import.meta.url), "u
 const serverSource = await readFile(new URL("../server.js", import.meta.url), "utf8");
 const htmlSource = await renderDappMarkup();
 const cssSource = await readFile(new URL("../public/styles.css", import.meta.url), "utf8");
+
+test("standalone Maroo only accepts the connected EVM signer and never falls back to Cosmos", async () => {
+  const setup = appSource.slice(appSource.indexOf("async function setupKeplrPrivacy"), appSource.indexOf("async function copyKeplrDisclosurePubKey"));
+  const account = "0x" + "ab".repeat(20);
+  const provider = {};
+  const profile = { transport: "cosmos" };
+  const state = { activeWallet: "keplr", wallet: { account }, keplr: { account: "maroo1test", pubkeyHex: account.slice(2) } };
+  const prompts = [];
+  const errors = [];
+  const noop = () => {};
+  const client = {
+    accountPrefix: "maroo",
+    async signEvmPrivacyRoot(input) {
+      prompts.push("evm");
+      assert.equal(input.provider, provider);
+      assert.equal(input.account, account);
+      return { walletType: "evm", address: "maroo1test", pubKeyHex: account.slice(2), signatureBase64: "AQID" };
+    },
+    derivePrivacyAccount(input) {
+      assert.equal(input.walletType, "evm");
+      assert.equal(input.signatureBase64, "AQID");
+      return { shielded_address: "clairs1test", disclosure_pubkey_hex: "01", root_signature_hash: "02" };
+    }
+  };
+  const transport = appSource.slice(appSource.indexOf("function activeWalletKind("), appSource.indexOf("function activeKeplrChainInfo("));
+  const run = runInNewContext(transport + setup + "\nsetupKeplrPrivacy", {
+    activeChainProfile: () => profile,
+    state, els: { keplrTxState: {} }, evmProvider: () => provider, clairveilBrowserClient: () => client,
+    window: { keplr: { signArbitrary: () => prompts.push("cosmos") } },
+    activeKeplrChainInfo: () => ({ chainId: "maroo" }), assertPrivacySession: noop, privacySessionSnapshot: noop,
+    privacySessionIsCurrent: () => true, isStalePrivacySessionError: () => false, setBusy: noop, renderKeplr: noop,
+    requirePrivacyBrowserStorage: noop, ensureEvmChain: noop, refreshReservationState: noop,
+    completeInitialPrivacySetup: noop, hydrateRelayWithdrawRecovery: noop, toast: message => errors.push(message)
+  });
+  assert.equal(await run(), false);
+  assert.match(errors.pop(), /requires an EVM wallet/);
+  profile.transport = "evm";
+  state.keplr.account = "maroo1other";
+  assert.equal(await run(), false);
+  assert.match(errors.pop(), /account changed/);
+  assert.equal(state.keplr.rootSignatureBase64, undefined);
+  state.keplr.account = "maroo1test";
+  assert.equal(await run(), true);
+  assert.equal(state.keplr.shieldedAddress, "clairs1test");
+  state.activeWallet = "metamask";
+  delete state.keplr.rootSignatureBase64;
+  assert.equal(await run(), true);
+  assert.deepEqual(prompts, ["evm", "evm", "evm"]);
+});
+
+test("EVM note caches use the shielded owner for every account prefix and isolate scan cursors for each root", async () => {
+  const keplr = { account: "maroo1example" };
+  const state = { keplr, activeWallet: "metamask" };
+  const profile = { chainId: "maroo", accountPrefix: "maroo", transport: "evm" };
+  const keys = runInNewContext(
+    appSource.slice(appSource.indexOf("function noteStoreKeys("), appSource.indexOf("function publicPendingIdentity(")) + "\nnoteStoreKeys",
+    {
+      state, walletStorageScope, activeChainProfile: () => profile,
+      accountPrefix: () => profile.accountPrefix, privacyStorageProfileId: () => profile.transport
+    }
+  );
+  const entries = new Map();
+  const storage = { getItem: key => entries.get(key), setItem: (key, value) => entries.set(key, value) };
+  const open = (params, byte) => EncryptedLocalStorageNoteStore.open({
+    ...params, storage, key: params.encrypted, keyMaterial: new Uint8Array(65).fill(byte)
+  });
+  assert.equal(keys(), null);
+  Object.assign(keplr, { shieldedAddress: "clairs1first", rootSignatureHash: "first" });
+  const first = keys();
+  assert.equal(first.owner, "clairs1first");
+  state.activeWallet = "keplr";
+  assert.deepEqual(keys(), first);
+  const scanCursor = { source: "privacy_scan", nextCursor: { height: 12 } };
+  await (await open(first, 1)).save({ scanCursor });
+  Object.assign(keplr, { shieldedAddress: "clairs1second", rootSignatureHash: "second" });
+  const second = keys();
+  assert.notEqual(second.encrypted, first.encrypted);
+  const store = await open(second, 2);
+  assert.equal((await store.load()).owner, "clairs1second");
+  assert.ok(!(await store.load()).scanCursor);
+  await store.save({ lastScannedHeight: 5 });
+  await assert.rejects(open(first, 2), { code: "NOTE_CACHE_CORRUPT" });
+  const reopened = await open(first, 1);
+  assert.deepEqual((await reopened.load()).scanCursor, scanCursor);
+
+  profile.accountPrefix = "clair";
+  assert.equal(keys().owner, keplr.shieldedAddress);
+  assert.equal(keys().encrypted, second.encrypted);
+  Object.assign(profile, { accountPrefix: "maroo", transport: "cosmos" });
+  state.activeWallet = "keplr";
+  assert.equal(keys().owner, keplr.account);
+});
 
 test("DApp keeps the top summary focused on core chain status", () => {
   assert.doesNotMatch(htmlSource, /id="protocolState"/);
@@ -287,7 +382,7 @@ test("DApp hides local-only panels unless the server enables local test features
 });
 
 test("DApp keeps EVM public send 0x-only without self-wallet suggestions", () => {
-  assert.match(appSource, /import \{ bech32AddressToEvm \} from "clairveiljs\/evm"/);
+  assert.match(appSource, /import \{[^}]*\bbech32AddressToEvm\b[^}]*\} from "clairveiljs\/evm"/);
   assert.match(appSource, /function connectedWalletAddressSuggestions/);
   assert.match(appSource, /function activeServerAccounts\(\) \{[\s\S]*selectedProfileMatchesServer\(\) \? state\.accounts : \[\]/);
   assert.match(appSource, /const accounts = activeServerAccounts\(\);[\s\S]*const preferred = accounts\.filter/);
@@ -296,7 +391,7 @@ test("DApp keeps EVM public send 0x-only without self-wallet suggestions", () =>
   assert.match(appSource, /function isEvmAddress/);
   assert.match(appSource, /function isSendRecipientForWallet/);
   assert.match(appSource, /function activeTransparentAddressFormat/);
-  assert.match(appSource, /function isEvmTransparentMode/);
+  assert.match(appSource, /function isEvmTransport/);
   assert.match(appSource, /keplrSendRecipient\.placeholder = transparentFormat === "evm" \? "0x\.\.\."/);
   assert.match(appSource, /veiledWithdrawRecipient\.placeholder = transparentFormat === "evm" \? "0x\.\.\."/);
   assert.match(appSource, /format: transparentFormat/);
@@ -606,7 +701,7 @@ test("DApp fences scan result application to the originating privacy session", (
 test("DApp fences reservation reconciliation and recovery transitions to the originating privacy session", () => {
   const spentSource = appSource.slice(
     appSource.indexOf("async function reconcileSpentReservations"),
-    appSource.indexOf("function injectedEthereumProviders")
+    appSource.indexOf("function evmProvider")
   );
   assert.match(spentSource, /sessionContext = null,[\s\S]*const assertFresh/);
   assert.match(spentSource, /manager\.store\.listReservations[\s\S]*assertFresh\(\)/);
@@ -1193,7 +1288,7 @@ test("DApp stores note recovery state encrypted and exposes endpoint and rollbac
   assert.match(encryptedStoreSource, /HKDF/);
   assert.match(encryptedStoreSource, /NOTE_CACHE_CORRUPT/);
   assert.match(appSource, /notes-encrypted/);
-  assert.match(appSource, /Legacy plaintext cache removed/);
+  assert.doesNotMatch(appSource, /clairveil:v0\.3\.1:notes:|keys\.legacy/);
   assert.match(appSource, /function resetAndRescanNotes/);
   assert.match(appSource, /function resetAndRescanNotes[\s\S]*scanKeplrNotes\(\{[\s\S]*reset: true,[\s\S]*throwOnError: true,[\s\S]*maxPages: 1000,[\s\S]*sessionContext/);
   assert.match(appSource, /function rollbackAndRescanNotes/);
@@ -1583,7 +1678,8 @@ test("DApp server keeps only local helper responsibilities", () => {
   assert.match(serverSource, /const faucet = await runLocalSignerSubmission\([\s\S]*const \{ result, tx, txHash, outcome \} = await runLocalSignerSubmission/);
   assert.match(serverSource, /const response = await runLocalSignerSubmission\(\s*relayer,[\s\S]*=> relayWithdrawSubmissionGate\.run\(payload, \{[\s\S]*checkNullifiers: nullifiers => clairveil\.checkNullifiers\(nullifiers\)[\s\S]*submit: async/);
   assert.match(serverSource, /markExternalSubmissionStarted\(\);\s*const submitted = await wallet\.sendTransaction/);
-  assert.match(serverSource, /markExternalSubmissionStarted\(\);\s*const result = await runClairveild/);
+  assert.match(serverSource, /child\.once\("spawn", options\.onSpawn\)/);
+  assert.match(serverSource, /runClairveild\(\[\s*"tx", "privacy", "relay-withdraw"[^\]]*\], \{ onSpawn: markExternalSubmissionStarted \}\)/);
   assert.match(serverSource, /submit: async \(\s*markSubmissionStarted,\s*markSubmissionRejected,\s*markIncludedExecutionFailed/);
   assert.match(serverSource, /markAccountSubmissionOutcomeUnknown/);
   assert.match(serverSource, /assertCosmosCheckTxAccepted\(result\.json, \{\s*markSubmissionRejected: markExternalSubmissionRejected/);
@@ -1636,7 +1732,7 @@ test("DApp shows a send result confirmation before refresh side effects", () => 
   assert.match(appSource, /function showSendResult/);
   assert.match(appSource, /title: "Send 제출됨"/);
   assert.match(appSource, /title: "Send 실패"/);
-  assert.match(appSource, /showSendResult\(\{[\s\S]*success: true,[\s\S]*wallet: "MetaMask"/);
+  assert.match(appSource, /showSendResult\(\{[\s\S]*success: true,[\s\S]*wallet: walletLabel\(\)/);
   assert.match(appSource, /showSendResult\(\{[\s\S]*success: true,[\s\S]*wallet: "Keplr"/);
   assert.match(appSource, /els\.keplrTxState\.textContent = "Send submitted"/);
   assert.match(appSource, /watchEvmBroadcast\(broadcast/);
@@ -1704,10 +1800,10 @@ test("DApp retains the early EVM deposit marker through receipt polling", () => 
 });
 
 test("wallet connection refreshes balance and local auditor state with the replacement privacy session", () => {
-  const connectStart = appSource.indexOf("async function connectKeplr");
+  const connectStart = appSource.indexOf("async function connectCosmosKeplr");
   const connectEnd = appSource.indexOf("async function signKeplrSession", connectStart);
   const connectBlock = appSource.slice(connectStart, connectEnd);
-  const resetIndex = connectBlock.indexOf("resetMetaMaskSession()");
+  const resetIndex = connectBlock.indexOf("resetEvmSession()");
   const replacementContextIndex = connectBlock.indexOf("const connectedSessionContext = privacySessionSnapshot()");
   const refreshIndex = connectBlock.indexOf("refreshWalletBalance({ sessionContext: connectedSessionContext })");
 
@@ -1717,22 +1813,22 @@ test("wallet connection refreshes balance and local auditor state with the repla
   assert.doesNotMatch(connectBlock, /refreshWalletBalance\(\{ sessionContext \}\)/);
   assert.match(connectBlock, /Promise\.all\(\[[\s\S]*refreshAuditorAdminState\(\{ sessionContext: connectedSessionContext \}\)/);
 
-  const metaMaskStart = appSource.indexOf("async function connectWallet");
-  const metaMaskEnd = appSource.indexOf("async function signMetaMaskSession", metaMaskStart);
-  const metaMaskBlock = appSource.slice(metaMaskStart, metaMaskEnd);
-  assert.match(metaMaskBlock, /Promise\.all\(\[[\s\S]*refreshAuditorAdminState\(\{ sessionContext: connectedSessionContext \}\)/);
+  const evmStart = appSource.indexOf("async function connectWallet");
+  const evmEnd = appSource.indexOf("async function signEvmSession", evmStart);
+  const evmBlock = appSource.slice(evmStart, evmEnd);
+  assert.match(evmBlock, /Promise\.all\(\[[\s\S]*refreshAuditorAdminState\(\{ sessionContext: connectedSessionContext \}\)/);
   assert.match(appSource, /async function refreshAuditorAdminState[\s\S]*refreshAuditorTransfers\(\{ sessionContext \}\)[\s\S]*refreshAuditorTestScalar\(\{ sessionContext \}\)/);
 });
 
-test("DApp forces MetaMask onto the configured EVM chain", () => {
+test("DApp forces both EVM wallets onto the configured EVM chain", () => {
   assert.match(serverSource, /evmChainId: normalizeEvmChainId/);
   assert.match(serverSource, /evmChainName:/);
   assert.match(appSource, /evmChainId: resolved\?\.evmChainId \|\| state\.config\?\.evmChainId/);
-  assert.match(appSource, /function ensureMetaMaskChain/);
+  assert.match(appSource, /function ensureEvmChain/);
   assert.match(appSource, /wallet_switchEthereumChain/);
   assert.match(appSource, /wallet_addEthereumChain/);
-  assert.match(appSource, /await ensureMetaMaskChain\(\);\s*const accounts = await requestMetaMask\(\{ method: "eth_requestAccounts" \}\)/);
-  assert.match(appSource, /await ensureMetaMaskChain\(\);[\s\S]*method: "eth_sendTransaction"/);
+  assert.match(appSource, /await ensureEvmChain\(request\);\s*const accounts = await request\(\{ method: "eth_requestAccounts" \}\)/);
+  assert.match(appSource, /await ensureEvmChain\(\);[\s\S]*method: "eth_sendTransaction"/);
 });
 
 test("DApp estimates EVM gas before opening MetaMask confirmation", () => {
@@ -1748,7 +1844,7 @@ test("DApp estimates EVM gas before opening MetaMask confirmation", () => {
 });
 
 test("DApp resets MetaMask privacy identity after account changes", () => {
-  const block = appSource.match(/accountsChanged", accounts => \{[\s\S]*?\n  \}\);/)?.[0] || "";
+  const block = appSource.match(/accountsChanged", accounts => \{[\s\S]*?\n    \}\);/)?.[0] || "";
   assert.match(block, /resetWalletSession\(\);/);
   assert.match(block, /renderWallet\(\);/);
   assert.match(block, /renderKeplr\(\);/);

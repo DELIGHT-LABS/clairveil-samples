@@ -6,7 +6,11 @@ Korean version: [README-kr.md](./README-kr.md)
 
 The main sample at `/` uses Clairveil Custody for privacy operations, in the existing Wallet Session, Clair, Veiled and Privacy Events layout. There is no separate custody page or launcher. Keplr/MetaMask hold the ordinary chain account and sign public chain transactions; the extension owns privacy keys, notes, approvals, note selection, reservations and proving.
 
-The MetaMask connection uses [EIP-6963 wallet discovery](https://eips.ethereum.org/EIPS/eip-6963), with an explicit legacy MetaMask fallback. Other injected wallets are not selected implicitly. Chain signatures, balance/receipt reads and account/network change listeners use the same selected provider; missing or ambiguous MetaMask providers stop the connection.
+On EVM, **Request custody connection** defaults to MetaMask. To use Keplr instead, select EVM and click **Connect Keplr (EVM)** before requesting custody access. Use **Disconnect** to switch wallets. Cosmos uses Keplr as before.
+
+MetaMask uses [EIP-6963 wallet discovery](https://eips.ethereum.org/EIPS/eip-6963). Keplr uses `window.keplr.ethereum`. A missing or ambiguous provider stops the connection. The sample keeps the same provider for signing, balances, receipts and account/network events until disconnect.
+
+Custody derives the shielded address from its independent vault seed. Connecting the same EVM account used in `marood` can therefore show a different shielded address here. Use **Read approved privacy address** to check the actual receiving address. The page never asks for a root signature.
 
 ## Build and run the main sample
 
@@ -90,14 +94,14 @@ From the samples root, install the SDK and web dependencies:
 cd ..
 git clone https://github.com/DELIGHT-LABS/clairveiljs.git clairveiljs
 cd clairveiljs
-git checkout ac1011bc670c8df6cc9fb94762f9eca793e5da0f
+git checkout 816f5826dbeb178b70019a3a2677852f60d1f0a6
 npm ci
 cd ../clairveil-samples
 npm ci
 npm run build:dapp
 ```
 
-If the SDK directory already exists, use that checkout instead of cloning over it. Use a reviewed SDK ref compatible with this sample; the currently checked SDK commit is `ac1011bc670c8df6cc9fb94762f9eca793e5da0f` (package version `0.6.1`, including Core v0.6.1 V2 support and the retained Cosmos v0.4 deposit contract). Check out that ref before `npm ci` when reproducing this snapshot. These commands require Node.js `^22.16.0 || >=24.0.0` and npm to support both the React tests' jsdom dependency and the pinned SDK's ES module dependencies. Node.js 22.16+ within the 22.x line is recommended.
+If you already have the SDK checkout, switch it to `816f5826dbeb178b70019a3a2677852f60d1f0a6` before running `npm ci`. This revision of `0.6.1` provides `signEvmPrivacyRoot` for both EVM wallets, Core v0.6.1 V2 support and the Cosmos v0.4 deposit contract. These commands require Node.js `^22.16.0 || >=24.0.0` and npm to support both the React tests' jsdom dependency and the pinned SDK's ES module dependencies. Node.js 22.16+ within the 22.x line is recommended.
 
 ### 2A. Test an already running chain
 
@@ -202,7 +206,7 @@ CLAIRVEILJS_DIR=/absolute/path/to/clairveiljs-worktree npm run test:dapp
 
 ## Main Features
 
-- Chain profile dropdown; the default static config exposes Cosmos/Keplr, and EVM/MetaMask profiles can be added when the target chain provides a compatible privacy precompile
+- Chain profile dropdown; the default static config exposes Cosmos/Keplr, and EVM profiles for MetaMask or Keplr can be added when the target chain provides a compatible privacy precompile
 - One shared Wallet Session panel
 - Transparent balance and public send
 - Deposit from transparent balance into veiled notes
@@ -270,7 +274,7 @@ The DApp UI does not implement privacy preparation itself. It calls the high-lev
 | `health()` | RPC `/status`, REST `/tree_state`, REST `/audit_config` |
 | `getBalances(address)` | REST `/cosmos/bank/v1beta1/balances/{address}` |
 | `buildBankSendSignDoc(...)` | REST account info, Keplr `signDirect` |
-| `evmNativeSendTransaction(...)` | MetaMask `eth_sendTransaction` |
+| `evmNativeSendTransaction(...)` | MetaMask or Keplr EVM `eth_sendTransaction` |
 | `prepareDeposit(...)` | Creates the note material; Cosmos obtains a canonical DepositCircuit proof from `proverUrl`, an exact canonical override, or an injected provider, while EVM retains its explicit provider contract; returns a Cosmos sign doc or EVM precompile tx |
 | `scanWalletNotes(...)` | Uses typed `privacy_scan`, persists the full cursor in the DApp's AES-GCM encrypted note store, and refreshes statuses with batch nullifier lookup |
 | `prepareTransfer(...)` | Scans notes, plans inputs, reads audit config, calls prover `/v1/prover/transfer`, creates disclosure payloads, then returns a Cosmos sign doc or EVM precompile tx |
@@ -298,7 +302,7 @@ The active chain profile provides `rest` and `rpc`.
 | REST `/cosmos/bank/v1beta1/balances/{address}` | Transparent balance |
 | REST `/clairveil/privacy/v1/tree_state` | Merkle tree state |
 | REST `/clairveil/privacy/v1/privacy_scan` | Typed v2 note scan with `(height, global_sequence, output_index)` cursor |
-| REST `/clairveil/privacy/v1/events` | Privacy event UI/disclosure lookup and legacy fallback only |
+| REST `/clairveil/privacy/v1/events` | Privacy event UI and disclosure lookup |
 | REST `/clairveil/privacy/v1/commitment/{commitment_hex}` | Commitment metadata |
 | REST `POST /clairveil/privacy/v1/nullifiers` | Batch nullifier status (up to 1,000 per request) |
 | REST `/clairveil/privacy/v1/commitment_paths` | Exact-root Merkle witness snapshots |
@@ -333,12 +337,13 @@ Cosmos profiles use Keplr:
 - `signArbitrary`
 - `signDirect`
 
-EVM profiles use MetaMask:
+EVM profiles use the selected MetaMask or Keplr provider. Set `transport` to `"evm"` and `wallet` to `"metamask"` or `"keplr"`. Omit Cosmos-only fields such as `keplrChainInfo`.
 
 - `eth_chainId`
 - `wallet_switchEthereumChain`
 - `wallet_addEthereumChain`
 - `eth_requestAccounts`
+- `eth_accounts`
 - `personal_sign`
 - `eth_estimateGas`
 - `eth_sendTransaction`
@@ -346,7 +351,7 @@ EVM profiles use MetaMask:
 
 ## Adding Chains
 
-Add static chain profiles to `public/dapp-config.json`, which is the exact artifact the browser loads when `/api/health` is unavailable. The checked-in static default exposes the Cosmos/Keplr profile only. To show EVM/MetaMask in a static deployment, add a complete EVM profile to that file. In server-backed mode, the browser instead uses the config embedded in `/api/health`; `/api/config` returns the same bare Web client config for diagnostics but is not the browser bootstrap source. The production verifier rejects a deployment when those two config payloads differ.
+Add static chain profiles to `public/dapp-config.json`, which is the exact artifact the browser loads when `/api/health` is unavailable. The checked-in static default exposes the Cosmos/Keplr profile only. To show EVM in a static deployment, add a complete EVM profile to that file. In server-backed mode, the browser instead uses the config embedded in `/api/health`; `/api/config` returns the same bare Web client config for diagnostics but is not the browser bootstrap source. The production verifier rejects a deployment when those two config payloads differ.
 
 EVM profile fields are illustrated below as JavaScript. For static hosting, put the corresponding object in `public/dapp-config.json` → `chainProfiles`, using JSON syntax (quoted keys, no `const`, `export`, comments, or references to variables). Set `activeChainProfileId` in that JSON; changing this source example alone does not update the runtime artifact.
 
@@ -452,7 +457,11 @@ Common values:
 | `CLAIRVEIL_COSMOS_DISPLAY_DENOM` / `CLAIRVEIL_COSMOS_COIN_DECIMALS` | Optional Cosmos display metadata overrides; blank or absent values inherit the shared metadata |
 | `CLAIRVEIL_COSMOS_DENOM` / `CLAIRVEIL_EVM_DENOM` / `CLAIRVEIL_EVM_NATIVE_DENOM` | Transport-specific minimal denom; active transport values override `CLAIRVEIL_DENOM`, and EVM falls back to its native denom before the shared value |
 | `CLAIRVEIL_EVM_DEPOSIT_MODE` / `CLAIRVEIL_EVM_NATIVE_DENOM` | `nonpayable` or v0.3.1 `payable-exact-value` deposit binding |
-| `CLAIRVEIL_EVM_*` | Other optional EVM/MetaMask profile settings |
+| `CLAIRVEIL_LOCAL_SIGNER_BIN` / `CLAIRVEIL_LOCAL_SIGNER_HOME` | Local signer executable and home directory for Cosmos and EVM. |
+| `CLAIRVEIL_LOCAL_SIGNER_KEYRING` | Account discovery, address and note queries, and deposits share this backend. It defaults to `test`. Only this backend reads Cosmos account files from `init-out` under the signer home. |
+| `CLAIRVEIL_EVM_LOCAL_SIGNER_CWD` | Optional working directory for the local EVM signer. Defaults to the Core checkout. |
+| `CLAIRVEIL_EVM_PRIVACY_ACCOUNT_PREFIX` / `CLAIRVEIL_EVM_SHIELDED_PREFIX` | Set to `maroo` / `clairs` for Maroo EVM. The local signer passes `--privacy-derivation personal-sign-v1` to `marood` for `show-address`, `list-notes` and `deposit`. |
+| `CLAIRVEIL_EVM_*` | Other optional EVM profile settings |
 | `CLAIRVEIL_DAPP_ALLOW_LAN_SIGNING` / `CLAIRVEIL_DAPP_ALLOW_LAN_ADMIN` | Explicit opt-in for exposing local signing/admin helpers on LAN. The bundled prover proxy remains loopback-only |
 
 Signer-mutating local helper routes accept only `application/json` POSTs whose
@@ -460,11 +469,15 @@ Signer-mutating local helper routes accept only `application/json` POSTs whose
 waive this same-origin requirement; open the DApp from that LAN origin and let
 the browser issue the request.
 
-## Privacy Flow
+## Legacy privacy flow
 
-`Setup Clairveil` signs a root message with Keplr `signArbitrary` or MetaMask `personal_sign`. The wallet creates the root signature internally but returns that signature to the page. ClairveilJS running in the page derives `RootSeed` and the spend/view/disclosure private key material from the returned signature, so those values are present in page JavaScript memory and are not isolated inside a wallet plugin or Snap. ClairveilJS then derives the shielded address and disclosure public key and requires the v0.3.1 protocol preflight and initial note sync to complete. The note recovery UI can select a configured REST endpoint, roll the encrypted cursor back to a block height, or back up and reset the cache. Value-moving privacy actions stay disabled until preflight is ready and the cache is fully synced.
+This section describes the standalone `public/app.js` example. The active custody page uses the approved custody address. Its private identity is independent of the selected chain wallet and the local CLI mode.
 
-`Deposit` refreshes the transparent balance and checks the amount plus a configured gas-fee budget before proof work. It then creates a new note, commitment, and encrypted note, obtains a DepositCircuit proof, and runs protocol preflight. Cosmos profiles produce a Keplr sign doc with wallet fee editing enabled. EVM profiles produce privacy precompile calldata for MetaMask; `payable-exact-value` binds the minimal-unit amount exactly to transaction `value`. The prepared network fee or wallet-side fee estimate is shown before approval, then replaced after inclusion by the fee proven to have been charged on-chain. Cosmos uses ante-handler `tx.fee` or fee `coin_spent` events rather than the declared `AuthInfo` value, so a fee-free localnet displays `Actual 0uclair`. Transaction inclusion and local note recovery are shown separately. Cosmos recovery first verifies that the tx event contains the exact prepared commitment and encrypted note; both transports then require the commitment to appear in the encrypted local cache.
+The standalone EVM example uses the SDK method `client.signEvmPrivacyRoot({ provider, account })`. All EVM profiles use `personal-sign-v1` and store the encrypted note cache separately for each shielded address.
+
+`Setup Clairveil` uses `personal_sign` for EVM profiles. Only Cosmos profiles on other chains use Keplr `signArbitrary`. The wallet creates the root signature internally but returns that signature to the page. ClairveilJS running in the page derives `RootSeed` and the spend/view/disclosure private key material from the returned signature, so those values are present in page JavaScript memory and are not isolated inside a wallet plugin or Snap. ClairveilJS then derives the shielded address and disclosure public key and requires the v0.3.1 protocol preflight and initial note sync to complete. The note recovery UI can select a configured REST endpoint, roll the encrypted cursor back to a block height, or back up and reset the cache. Value-moving privacy actions stay disabled until preflight is ready and the cache is fully synced.
+
+`Deposit` refreshes the transparent balance and checks the amount plus a configured gas-fee budget before proof work. It then creates a new note, commitment, and encrypted note, obtains a DepositCircuit proof, and runs protocol preflight. Cosmos profiles produce a Keplr sign doc with wallet fee editing enabled. EVM profiles produce privacy precompile calldata for the selected wallet. `payable-exact-value` binds the minimal-unit amount exactly to transaction `value`. The prepared network fee or wallet-side fee estimate is shown before approval, then replaced after inclusion by the fee proven to have been charged on-chain. Cosmos uses ante-handler `tx.fee` or fee `coin_spent` events rather than the declared `AuthInfo` value, so a fee-free localnet displays `Actual 0uclair`. Transaction inclusion and local note recovery are shown separately. Cosmos recovery first verifies that the tx event contains the exact prepared commitment and encrypted note; both transports then require the commitment to appear in the encrypted local cache.
 
 `Transfer` scans notes, plans inputs, creates any required self-transaction step, requests a transfer proof from the prover, creates disclosure payloads, and prepares the final Cosmos sign doc or EVM transaction. The post-prepare confirmation shows authoritative chain ID/time expiry, recipient, amount, exact change returned to the sender shielded address, disclosure plane, and self-view setting before wallet submission. Canceling this final screen discards the local proof and moves its prepared reservation to replan-required. Self-view is enabled by default and can be explicitly disabled with a recovery warning. For reservation-bound Cosmos transfer/withdraw documents, the DApp asks Keplr to preserve the prepared fee and memo because `ProofReady` binds the exact `TxBody + AuthInfo`; deposit remains wallet-fee editable because it does not reserve an input note.
 
@@ -478,7 +491,7 @@ Transparent EVM send and deposit tx hashes and unresolved status are persisted a
 
 Disclosure Review accepts the current event selection, an arbitrary tx hash, or pasted `shielded_transfer` event JSON for user, self-view, and local-admin audit planes. A verified report displays plane, policy, output index, commitment, digest, and `verified=true`. Decoded fields are rendered only when `verification.verified === true`; verification failures show `verified=false` and discard plaintext.
 
-The DApp persists the note cache in browser `localStorage` as an AES-GCM envelope. Its key is derived from wallet root-signature material with HKDF and is scoped to chain profile and account. A legacy plaintext cache is deleted instead of migrated and requires `Reset & Rescan`; a corrupt/undecryptable cache fails closed and can be backed up before reset. The cache remains recoverable chain-derived data, not a substitute for wallet key backup.
+The DApp persists the note cache in browser `localStorage` as an AES-GCM envelope. Its key is derived from wallet root-signature material with HKDF and is scoped to chain profile and account. A corrupt or unreadable encrypted cache fails closed and can be backed up before reset. The cache remains recoverable chain-derived data, not a substitute for wallet key backup.
 
 If the separate private Cosmos transaction fence is corrupt, normal transaction actions remain blocked and the public pending-state clear does not touch it. `Reviewed privacy reset` is available only after Clairveil setup and protocol preflight. The wallet owner must close other DApp tabs, inspect Keplr activity and the explorer for the exact chain/account, confirm that no private transaction is pending or submitted, and type the displayed `RESET <chain-id> <account>` phrase. The DApp then holds the account lock, performs a full typed scan, requires zero active reservations and relay recoveries, clears only the exact encrypted reservation namespace, and removes the exact private fence last. Any scan, recovery, or storage failure leaves the fence fail-closed.
 
@@ -496,9 +509,9 @@ Private EVM transfer/withdraw submissions use the same account lock and nonce pr
 
 Public EVM send/deposit requests query the configured RPC's latest and pending account nonces under the account lock and supply the pending nonce explicitly to the wallet. An already-used explicit nonce or a failed nonce preflight stops before the wallet request and creates no new pending marker. This reduces stale-wallet nonce errors but cannot stop a different application from submitting concurrently. After the wallet boundary, only explicit rejection (`4001`) automatically clears that exact hashless attempt; a `nonce too low` error may also describe a retry of an included transaction and remains unresolved. For an older hashless attempt, inspect wallet history and chain transactions, then use `Clear unresolved wallet attempt` and confirm the named send/deposit attempt. This clears only that reviewed attempt, preserves other transaction records and note reservations, and does not cancel or resubmit a transaction.
 
-Before opening MetaMask, the sample saves the original SDK-prepared deposit transaction (including its verification metadata), sender, and encrypted-output recovery fields in a separate AES-GCM store scoped to the chain/profile/account. The public pending marker contains only the opaque recovery-record ID, attempt ID, and transaction hash/status—not calldata or note data. Storage failure prevents submission. Reconnect the same wallet and use `Setup Clairveil` to unlock this record, then `Reconcile deposit tx`; reconciliation never resubmits the transaction.
+Before opening the selected EVM wallet, the sample saves the original SDK-prepared deposit transaction (including its verification metadata), sender, and encrypted-output recovery fields in a separate AES-GCM store scoped to the chain/profile/account. The public pending marker contains only the opaque recovery-record ID, attempt ID, and transaction hash/status—not calldata or note data. Storage failure prevents submission. Reconnect the same wallet and use `Setup Clairveil` to unlock this record, then `Reconcile deposit tx`; reconciliation never resubmits the transaction.
 
-Submission confirmation and reconciliation both pass the original transaction and sender to the SDK. The sample explicitly uses one canonical block confirmation unless the SDK client has a configured finality policy; this is inclusion evidence, not irreversible finality. Missing receipts or failed identity/event/finality checks keep the pending fence. Inclusion alone does not complete a deposit: its owned encrypted note must also be recovered. Older hash-only entries use the exact canonical `PrivacyDeposit` event, sender, configured contract, commitment, amount/denom, and scanned note height; RPC calldata is never substituted for a missing original preparation. If the note is absent, keep the fence and use `Reset & Rescan`, then reconcile again.
+Submission confirmation and reconciliation both pass the original transaction and sender to the SDK. The sample explicitly uses one canonical block confirmation unless the SDK client has a configured finality policy; this is inclusion evidence, not irreversible finality. Missing receipts or failed identity/event/finality checks keep the pending fence. Inclusion alone does not complete a deposit: its owned encrypted note must also be recovered. A transaction hash alone cannot confirm a deposit. A missing or mismatched encrypted preparation keeps the transaction pending and blocks retries. If the note is absent, keep the fence and use `Reset & Rescan`, then reconcile again.
 
 ### Cosmos-EVM transfer recovery
 

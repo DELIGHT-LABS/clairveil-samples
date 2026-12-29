@@ -5,14 +5,14 @@ import { MsgSend } from 'cosmjs-types/cosmos/bank/v1beta1/tx.js';
 import { PubKey } from 'cosmjs-types/cosmos/crypto/secp256k1/keys.js';
 import { fetchBoundedJson } from './bounded-json-fetch.js';
 import { broadcastCustodyCosmos } from './custody-wallet.js';
-import { connectedMetaMaskProvider } from './metamask-provider.js';
+import { connectedEvmProvider } from './evm-provider.js';
 
 const bytes = hex => Uint8Array.from(hex.match(/../g) || [], part => parseInt(part, 16));
 const equal = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((byte, index) => byte === b[index]);
 
 export async function readTransparentBalance(profile, actor, browser = window, options = {}) {
   if (profile.transport === 'evm') {
-    const provider = connectedMetaMaskProvider(browser);
+    const provider = connectedEvmProvider(browser);
     let block = 'latest';
     if (Object.hasOwn(options, 'confirmedTransactionHash')) {
       const hash = options.confirmedTransactionHash;
@@ -39,7 +39,7 @@ export async function sendTransparent({ profile, actor, recipient, amount, brows
   if (!/^[1-9][0-9]*$/.test(amount) || amount.length > 78) throw new Error('Enter a positive integer in base units.');
   if (profile.transport === 'evm') {
     if (!/^0x[0-9a-fA-F]{40}$/.test(recipient)) throw new Error('Enter an EVM recipient address.');
-    const provider = connectedMetaMaskProvider(browser);
+    const provider = connectedEvmProvider(browser);
     const chainId = await provider.request({ method: 'eth_chainId' });
     const accounts = await provider.request({ method: 'eth_accounts' });
     if (!isCurrent() || BigInt(chainId) !== BigInt(profile.evmChainId) || accounts[0]?.toLowerCase() !== actor.address.toLowerCase()) throw new Error('Wallet changed; submission stopped.');

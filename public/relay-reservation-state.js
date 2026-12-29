@@ -107,6 +107,8 @@ function strictNullifierHex(value) {
   return /^[0-9a-f]{64}$/.test(normalized) ? normalized : "";
 }
 
+// Withdraw v2 uses only the canonical nullifier_hex for locking.
+// Unrelated inputs metadata must never change the lock keys.
 export function relayPayloadNullifiers(payload = {}) {
   const canonical = strictNullifierHex(payload.nullifier_hex);
   if (!canonical) {
@@ -119,12 +121,6 @@ export function relayPayloadNullifiers(payload = {}) {
     }
   }
   return [canonical];
-}
-
-// Withdraw v2 has exactly one canonical nullifier_hex. Do not allow unrelated
-// `inputs` metadata to alter its lock identity.
-export function relayPayloadNullifierLockKey(payload = {}) {
-  return relayPayloadNullifiers(payload)[0];
 }
 
 export async function submitRelayAfterNullifierPreflight({
