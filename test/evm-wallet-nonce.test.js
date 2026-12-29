@@ -69,9 +69,9 @@ function harness(error, { failSave = false, privateRequest = false } = {}) {
   const context = vm.createContext({
     state: { wallet: { account: sender }, keplr: { sendStatus: "unknown", sendHash: txHash, depositRecoveryStatus: "attempting" } },
     privacySessionSnapshot: () => session, assertPrivacySession: () => {}, privacySessionIsCurrent: () => true,
-    ensureMetaMaskChain: async () => {}, withEstimatedEvmGas: async tx => tx,
+    ensureEvmChain: async () => {}, withEstimatedEvmGas: async tx => tx,
     clairveilBrowserClient: () => clientFixture(), withPublicEvmNonce,
-    requestMetaMask: async ({ method, params }) => {
+    requestEvmWallet: async ({ method, params }) => {
       calls.push([method, params[0].nonce]);
       if (error) throw error;
       return txHash;
@@ -145,7 +145,7 @@ function submissionHarness(error = null, options = {}) {
     return request.wallet.sendTransaction(request.transaction);
   };
   Object.assign(h.context, {
-    metaMaskProvider: () => ({}),
+    evmProvider: () => ({}),
     clairveilBrowserClient: () => client,
     normalizedHex: value => String(value || "").replace(/^0x/i, "").toLowerCase(),
     normalizeEvmTxHash: value => value,

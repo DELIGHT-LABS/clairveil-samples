@@ -122,6 +122,33 @@ test("sample DApp resolves the sibling local ClairveilJS v0.6.1 package", async 
   assert.equal(resolvedSdk, expectedSdk);
 });
 
+test("the installed browser SDK signs and derives the marood address for both EVM wallets", async () => {
+  for (const wallet of ["metamask", "keplr"]) {
+    const profile = evmProfile({ wallet, accountPrefix: "maroo" });
+    const client = createClairveilBrowserDappClient({ profile });
+    assert.equal(typeof client.signEvmPrivacyRoot, "function");
+    const { vectors: [vector] } = JSON.parse(await readFile(
+      new URL("../node_modules/clairveiljs/test/fixtures/evm-derivation-v1.json", import.meta.url), "utf8"
+    ));
+    const expected = vector.modes.find(mode => mode.derivation === "personal-sign-v1");
+    const calls = [];
+    const provider = {
+      async request({ method, params }) {
+        calls.push(method);
+        if (method === "eth_accounts") return [vector.evmAddress];
+        if (method === "eth_chainId") return profile.evmChainId;
+        assert.equal(method, "personal_sign");
+        assert.deepEqual(params, ["0x" + Buffer.from(expected.message).toString("hex"), vector.evmAddress]);
+        return "0x" + expected.signatureHex;
+      }
+    };
+    const signed = await client.signEvmPrivacyRoot({ provider, account: vector.evmAddress });
+    assert.deepEqual(calls, ["eth_accounts", "eth_chainId", "personal_sign", "eth_accounts", "eth_chainId"]);
+    assert.equal(signed.walletType, "evm");
+    assert.equal(client.derivePrivacyAccount(signed).shielded_address, expected.shieldedAddress);
+  }
+});
+
 test("v0.3.1 web config validates Cosmos and payable-exact-value EVM profiles", () => {
   const cosmos = cosmosProfile();
   const cosmosConfig = validateClairveilWebClientConfig({

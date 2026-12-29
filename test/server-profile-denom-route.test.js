@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawnRouteServer } from "./helpers/route-server.js";
 import { once } from "node:events";
 import { createServer as createTcpServer } from "node:net";
 
@@ -46,8 +46,7 @@ function environmentWithout(names, overrides = {}) {
 
 async function startConfigServer(environment) {
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...environment,
       PORT: String(port),
@@ -228,8 +227,7 @@ test("Cosmos profile uses canonical prover default instead of the shared legacy 
 
 test("EVM profile and faucet parser share the transport-specific denom", async () => {
   const port = await freePort();
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: new URL("..", import.meta.url),
+  const child = spawnRouteServer({
     env: {
       ...process.env,
       PORT: String(port),

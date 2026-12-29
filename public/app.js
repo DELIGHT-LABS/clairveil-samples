@@ -4,11 +4,11 @@ import {
 } from "clairveiljs/browser-dapp";
 import { bech32AddressToEvm } from "clairveiljs/evm";
 import { waitForPublicEvmSend } from "./evm-public-send.js";
+import { selectEvmProvider } from "./evm-provider.js";
 import { withPublicEvmNonce } from "./evm-wallet-nonce.js";
 import { findEvmTransferOperationEvent, verifiedEvmOperationEvidence } from "./evm-operation-event.js";
 import {
-  loadEvmDepositRecovery, saveEvmDepositRecovery, waitForPreparedEvmPrivacy,
-  waitForLegacyEvmDeposit, recoveredLegacyEvmDepositNote
+  loadEvmDepositRecovery, saveEvmDepositRecovery, waitForPreparedEvmPrivacy
 } from "./evm-deposit-recovery.js";
 import { derivePrivacyMaterial } from "clairveiljs/crypto";
 import {
@@ -146,7 +146,7 @@ import {
   hasSuccessfulEvmReceiptStatus
 } from "./transaction-status.js";
 
-function defaultMetaMaskState() {
+function defaultEvmState() {
   return {
     account: "",
     chainId: "",
@@ -205,6 +205,7 @@ function defaultKeplrState() {
     networkFeeEstimate: "Not estimated",
     networkFeeAmount: "0",
     transferHash: "",
+    autoWithdrawRecipient: "",
     withdrawHash: "",
     withdrawHeight: "",
     withdrawNullifierStatus: "Not checked",
@@ -279,7 +280,7 @@ const state = {
     loadingShielded: false
   },
   activeWallet: "",
-  wallet: defaultMetaMaskState(),
+  wallet: defaultEvmState(),
   keplr: defaultKeplrState(),
   auditor: defaultAuditorState(),
   privacyEvents: defaultPrivacyEventsState(),
@@ -474,13 +475,16 @@ function activeWalletKind() {
   return profile?.wallet || (profile?.transport === "evm" ? "metamask" : "keplr");
 }
 
-function activeTransparentAddressFormat() {
-  const profile = activeChainProfile();
-  return profile?.transport === "evm" || activeWalletKind() === "metamask" ? "evm" : "bech32";
+function walletLabel(kind = state.activeWallet || activeWalletKind()) {
+  return kind === "metamask" ? "MetaMask" : "Keplr";
 }
 
-function isEvmTransparentMode(walletKind = activeWalletKind()) {
-  return activeTransparentAddressFormat() === "evm" || walletKind === "metamask" || walletKind === "evm";
+function isEvmTransport() {
+  return activeChainProfile()?.transport === "evm";
+}
+
+function activeTransparentAddressFormat() {
+  return isEvmTransport() ? "evm" : "bech32";
 }
 
 function activeKeplrChainInfo() {
@@ -755,6 +759,8 @@ function clairveilBrowserClient(profile = activeChainProfile()) {
   const browserProfile = browserWalletProfile(resolved);
   const key = JSON.stringify({
     id: browserProfile?.id || "",
+    transport: browserProfile?.transport || "",
+    wallet: browserProfile?.wallet || "",
     rpc: browserProfile?.rpc || "",
     rest: browserProfile?.rest || "",
     chainId: browserProfile?.chainId || "",
@@ -792,11 +798,14 @@ function noteStoreKeys() {
     storageEpoch: state.chainStorageEpoch
   });
   if (!scope) return null;
+  const evm = profile?.transport === "evm";
+  const { shieldedAddress, rootSignatureHash } = state.keplr;
+  if (evm && (!shieldedAddress || !rootSignatureHash)) return null;
+  const encrypted = `clairveil:v0.3.1:notes-encrypted:${scope.keySuffix}`;
   return {
-    owner,
+    owner: evm ? shieldedAddress : owner,
     namespace: scope.namespace,
-    encrypted: `clairveil:v0.3.1:notes-encrypted:${scope.keySuffix}`,
-    legacy: `clairveil:v0.3.1:notes:${scope.keySuffix}`
+    encrypted: evm ? `${encrypted}:${rootSignatureHash}` : encrypted
   };
 }
 
@@ -1169,7 +1178,7 @@ function restoreHashlessPublicAttemptAfterError(context, kind, error) {
   hydratePublicPendingTransactions();
   showNotice({
     title: `${kind === "send" ? "Send" : "Deposit"} 제출 여부 확인 필요`,
-    message: `${error.message}\nMetaMask history에서 제출 여부를 확인하기 전에는 다시 보내거나 wallet-attempt marker를 지우지 마세요.`
+    message: `${error.message}\n${walletLabel()} history에서 제출 여부를 확인하기 전에는 다시 보내거나 wallet-attempt marker를 지우지 마세요.`
   });
   return true;
 }
@@ -1468,11 +1477,6 @@ async function currentNoteStore() {
     }).then(store => {
       if (noteStoreKey === openingKey && noteStorePromise === opening) {
         noteStore = store;
-        if (storage.getItem(keys.legacy)) {
-          storage.removeItem(keys.legacy);
-          state.keplr.noteSyncStatus = "rescan-required";
-          state.keplr.noteSyncMessage = "Legacy plaintext cache removed · reset and rescan required";
-        }
       }
       return store;
     }).catch(error => {
@@ -1492,7 +1496,6 @@ async function clearCurrentNoteStore() {
   const keys = noteStoreKeys();
   if (keys && globalThis.localStorage) {
     globalThis.localStorage.removeItem(keys.encrypted);
-    globalThis.localStorage.removeItem(keys.legacy);
   }
   noteStore = null;
   noteStorePromise = null;
@@ -1526,6 +1529,15 @@ function reservationIdentity() {
   };
 }
 
+function currentPrivacyRootInput() {
+  const { account, pubkeyHex, rootSignatureBase64 } = state.keplr;
+  return {
+    address: account,
+    pubKeyHex: pubkeyHex,
+    signatureBase64: rootSignatureBase64
+  };
+}
+
 async function currentReservationManager() {
   const identity = reservationIdentity();
   if (!identity) return null;
@@ -1533,12 +1545,7 @@ async function currentReservationManager() {
   if (!reservationManagerPromise || reservationManagerKey !== identity.cacheKey) {
     const openingKey = identity.cacheKey;
     reservationManagerKey = openingKey;
-    const material = derivePrivacyMaterial({
-      address: state.keplr.account,
-      pubKeyHex: state.keplr.pubkeyHex,
-      signatureBase64: state.keplr.rootSignatureBase64,
-      shieldedPrefix: shieldedPrefix()
-    });
+    const material = derivePrivacyMaterial({ ...currentPrivacyRootInput(), shieldedPrefix: shieldedPrefix() });
     const opening = createEncryptedBrowserReservationManager({
       namespace: identity.namespace,
       ownerKeyId: identity.ownerKeyId,
@@ -1586,9 +1593,9 @@ function operationStoreIdentity() {
 async function currentOperationStore() {
   const identity = operationStoreIdentity();
   if (!identity || !globalThis.localStorage) return null;
-  if (operationStore && operationStoreKey === identity.key) return operationStore;
-  if (!operationStorePromise || operationStoreKey !== identity.key) {
-    const openingKey = identity.key;
+  const openingKey = `${identity.key}:${state.keplr.rootSignatureHash}`;
+  if (operationStore && operationStoreKey === openingKey) return operationStore;
+  if (!operationStorePromise || operationStoreKey !== openingKey) {
     operationStoreKey = openingKey;
     const opening = EncryptedLocalStorageOperationStore.open({
       storage: globalThis.localStorage,
@@ -2493,19 +2500,53 @@ async function reconcileSpentReservations(manager, notes = state.keplr.notes, {
   return reconciled;
 }
 
-function injectedEthereumProviders() {
-  const provider = window.ethereum;
-  if (!provider) return [];
-  const providers = Array.isArray(provider.providers) ? provider.providers : [];
-  return [...new Set([...providers, provider])].filter(candidate => candidate?.request);
+let evmConnection = null;
+let pendingEvmSession = null;
+
+function evmProvider() {
+  return state.activeWallet ? evmConnection?.provider : undefined;
 }
 
-function metaMaskProvider() {
-  const providers = injectedEthereumProviders();
-  return providers.find(provider => provider.isMetaMask)
-    || providers.find(provider => provider.isRabby || provider.isBraveWallet || provider.isCoinbaseWallet)
-    || providers[0]
-    || null;
+function bindEvmWalletProvider(provider, walletKind, account) {
+  const label = walletLabel(walletKind);
+  const listeners = [];
+  const connection = {
+    provider,
+    dispose() {
+      if (evmConnection !== connection) return;
+      evmConnection = null;
+      for (const [event, listener] of listeners) provider.removeListener(event, listener);
+    }
+  };
+  const on = (event, callback) => {
+    const listener = value => {
+      if (evmConnection === connection) callback(value);
+    };
+    provider.on(event, listener);
+    listeners.push([event, listener]);
+  };
+  evmConnection = connection;
+  try {
+    on("accountsChanged", accounts => {
+      if (!state.activeWallet && accounts?.[0]?.toLowerCase() === account.toLowerCase()) return;
+      resetWalletSession();
+      renderWallet();
+      renderKeplr();
+      if (accounts?.[0]) toast(`${label} account changed. Reconnect wallet to refresh privacy identity.`);
+    });
+    on("chainChanged", chainId => {
+      if (!state.activeWallet && String(chainId).toLowerCase() === expectedEvmChainIdHex()) return;
+      resetWalletSession();
+      renderWallet();
+      renderKeplr();
+      toast(`${label} network changed to ${chainId}. Reconnect wallet before continuing.`);
+    });
+    on("disconnect", disconnectWallet);
+    return connection;
+  } catch (error) {
+    connection.dispose();
+    throw error;
+  }
 }
 
 function unsupportedEvmMethodError(error) {
@@ -2513,46 +2554,53 @@ function unsupportedEvmMethodError(error) {
     || /method .*not supported|not supported|unsupported method|does not support/i.test(error?.message || "");
 }
 
-async function requestMetaMask(payload) {
-  const provider = metaMaskProvider();
+async function requestEvmWallet(payload, provider = evmProvider()) {
   if (!provider) {
-    throw new Error("MetaMask not found");
+    throw new Error(`${walletLabel()} is not connected`);
   }
   try {
     return await provider.request(payload);
   } catch (error) {
     const method = payload?.method || "EVM request";
     if (unsupportedEvmMethodError(error)) {
-      throw new Error(`${method} is not supported by the injected wallet provider. Open this DApp in a browser with MetaMask or another EVM wallet selected.`);
+      throw new Error(`${method} is not supported by the selected EVM provider.`);
     }
     throw error;
   }
 }
 
-async function ensureMetaMaskChain() {
-  if (!metaMaskProvider()) {
-    throw new Error("MetaMask not found");
-  }
-  const expected = expectedEvmChainIdHex();
-  if (!expected) return;
+function evmSessionRequest(provider, sessionContext) {
+  return async payload => {
+    assertPrivacySession(sessionContext);
+    const result = await requestEvmWallet(payload, provider);
+    assertPrivacySession(sessionContext);
+    return result;
+  };
+}
 
-  const current = await requestMetaMask({ method: "eth_chainId" });
+async function ensureEvmChain(request = evmSessionRequest(evmProvider(), privacySessionSnapshot())) {
+  const expected = expectedEvmChainIdHex();
+  if (!expected) return request({ method: "eth_chainId" });
+
+  const current = await request({ method: "eth_chainId" });
   if (String(current).toLowerCase() === expected.toLowerCase()) {
     state.wallet.chainId = current;
-    return;
+    return current;
   }
 
+  const switchChain = () => request({
+    method: "wallet_switchEthereumChain",
+    params: [{ chainId: expected }]
+  });
+  let added = false;
   try {
-    await requestMetaMask({
-      method: "wallet_switchEthereumChain",
-      params: [{ chainId: expected }]
-    });
+    await switchChain();
   } catch (error) {
     const unknownChain = error?.code === 4902 || /unknown|unrecognized|not added/i.test(error?.message || "");
     if (!unknownChain) {
       throw error;
     }
-    await requestMetaMask({
+    await request({
       method: "wallet_addEthereumChain",
       params: [{
         chainId: expected,
@@ -2565,14 +2613,20 @@ async function ensureMetaMaskChain() {
         rpcUrls: [evmRpcUrlForWallet()]
       }]
     });
+    added = true;
   }
 
-  const updated = await requestMetaMask({ method: "eth_chainId" });
-  state.wallet.chainId = updated;
-  if (String(updated).toLowerCase() !== expected.toLowerCase()) {
-    throw new Error(`MetaMask chain must be ${expected}, current ${updated}`);
+  let updated = await request({ method: "eth_chainId" });
+  if (added && String(updated).toLowerCase() !== expected.toLowerCase()) {
+    await switchChain();
+    updated = await request({ method: "eth_chainId" });
   }
+  if (String(updated).toLowerCase() !== expected.toLowerCase()) {
+    throw new Error(`EVM chain must be ${expected}, current ${updated}`);
+  }
+  state.wallet.chainId = updated;
   renderWallet();
+  return updated;
 }
 
 function coinDecimals() {
@@ -3405,27 +3459,15 @@ function bytesToHex(bytes) {
   return [...view].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function hexToBytes(value) {
-  const hex = String(value || "").trim().replace(/^0x/i, "");
-  if (!/^[0-9a-fA-F]*$/.test(hex) || hex.length % 2 !== 0) {
-    throw new Error("hex value is invalid");
-  }
-  const bytes = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < bytes.length; i += 1) {
-    bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
-  return bytes;
-}
-
 function isEvmAddress(value) {
   const hex = String(value || "").trim().replace(/^0x/i, "");
   return /^[0-9a-fA-F]{40}$/.test(hex);
 }
 
-function isSendRecipientForWallet(value, walletKind = activeWalletKind()) {
+function isSendRecipientForWallet(value) {
   const recipient = String(value || "").trim();
   if (!recipient) return false;
-  if (isEvmTransparentMode(walletKind)) {
+  if (isEvmTransport()) {
     return isEvmAddress(recipient);
   }
   return recipient.startsWith(`${accountPrefix()}1`);
@@ -3433,10 +3475,10 @@ function isSendRecipientForWallet(value, walletKind = activeWalletKind()) {
 
 function requireValidSendRecipient() {
   const recipient = els.keplrSendRecipient.value.trim();
-  if (isSendRecipientForWallet(recipient, state.activeWallet || activeWalletKind())) {
+  if (isSendRecipientForWallet(recipient)) {
     return recipient;
   }
-  if (isEvmTransparentMode(state.activeWallet || activeWalletKind())) {
+  if (isEvmTransport()) {
     throw new Error("EVM send recipient must be a 0x address.");
   }
   throw new Error(`Cosmos send recipient must be a ${accountPrefix()}1... address.`);
@@ -3457,7 +3499,7 @@ function bigIntToEvmQuantity(value) {
 async function withEstimatedEvmGas(transaction) {
   const tx = { ...transaction };
   try {
-    const estimated = evmQuantityToBigInt(await requestMetaMask({
+    const estimated = evmQuantityToBigInt(await requestEvmWallet({
       method: "eth_estimateGas",
       params: [tx]
     }), "estimated gas");
@@ -3489,7 +3531,7 @@ function formatEvmNetworkFee(value) {
 }
 
 async function updateDepositNetworkFee(transaction) {
-  if (state.activeWallet !== "metamask") {
+  if (!isEvmTransport()) {
     const fee = cosmosGasFeeEstimate(cosmosGasLimits.deposit);
     state.keplr.networkFeeAmount = fee.toString();
     state.keplr.networkFeeEstimate = `≈ ${fee}${baseDenom()} · gas limit ${cosmosGasLimits.deposit.toLocaleString()} · deterministic fee`;
@@ -3499,8 +3541,8 @@ async function updateDepositNetworkFee(transaction) {
   try {
     const request = { ...transaction, from: state.wallet.account };
     const [gasHex, gasPriceHex] = await Promise.all([
-      requestMetaMask({ method: "eth_estimateGas", params: [request] }),
-      requestMetaMask({ method: "eth_gasPrice" })
+      requestEvmWallet({ method: "eth_estimateGas", params: [request] }),
+      requestEvmWallet({ method: "eth_gasPrice" })
     ]);
     const gas = evmQuantityToBigInt(gasHex, "estimated gas");
     const gasPrice = evmQuantityToBigInt(gasPriceHex, "gas price");
@@ -3551,12 +3593,12 @@ function updateIncludedDepositNetworkFee(result) {
 }
 
 async function estimateDepositFeeBeforeProof() {
-  if (state.activeWallet !== "metamask") {
+  if (!isEvmTransport()) {
     return updateDepositNetworkFee(null);
   }
   const configuredGas = activeChainProfile()?.evmGasLimit || state.config?.evmGasLimit;
   const gas = evmQuantityToBigInt(configuredGas, "configured deposit gas limit");
-  const gasPrice = evmQuantityToBigInt(await requestMetaMask({ method: "eth_gasPrice" }), "gas price");
+  const gasPrice = evmQuantityToBigInt(await requestEvmWallet({ method: "eth_gasPrice" }), "gas price");
   const fee = gas * gasPrice;
   state.keplr.networkFeeAmount = fee.toString();
   state.keplr.networkFeeEstimate = `≤ ${formatEvmNetworkFee(fee)} budget · gas limit ${gas}`;
@@ -3620,14 +3662,6 @@ function assertPrivacySessionAfterEvmSubmission(sessionContext, txHash) {
   } catch (error) {
     throw attachSubmittedEvmTransactionEvidence(error, txHash);
   }
-}
-
-function bytesToBase64(bytes) {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.slice(i, i + 0x8000));
-  }
-  return btoa(binary);
 }
 
 function base64ToBytes(value) {
@@ -4050,7 +4084,7 @@ function renderDappChainSelect() {
 function renderDappChainHint() {
   const profile = activeChainProfile();
   if (!els.dappChainHint || !profile) return;
-  const wallet = activeWalletKind() === "metamask" ? "MetaMask" : "Keplr";
+  const wallet = walletLabel(activeWalletKind());
   const serverText = `${state.config?.chainId || "-"} / ${state.config?.transport || "-"}`;
   const activeText = selectedProfileMatchesServer(profile)
     ? "active"
@@ -4097,6 +4131,7 @@ function selectNoteScanEndpoint(endpoint) {
     throw new Error("Wait for the active scan, privacy action, or account transaction before changing the REST endpoint");
   }
   if (state.selectedRestEndpointByProfile[profile.id] === endpoint) return;
+  if (!state.activeWallet) evmConnection?.dispose();
   invalidatePrivacySession();
   protocolRequestGeneration += 1;
   state.selectedRestEndpointByProfile[profile.id] = endpoint;
@@ -4115,10 +4150,9 @@ function selectNoteScanEndpoint(endpoint) {
 }
 
 function renderChainDependentUi() {
-  const walletKind = activeWalletKind();
   const transparentFormat = activeTransparentAddressFormat();
   els.keplrSendRecipient.placeholder = transparentFormat === "evm" ? "0x..." : `${accountPrefix()}1...`;
-  if (els.keplrSendRecipient.value && !isSendRecipientForWallet(els.keplrSendRecipient.value, walletKind)) {
+  if (els.keplrSendRecipient.value && !isSendRecipientForWallet(els.keplrSendRecipient.value)) {
     els.keplrSendRecipient.value = "";
   }
   els.veiledTransferRecipient.placeholder = `${shieldedPrefix()}1...`;
@@ -4136,7 +4170,7 @@ function selectDappChainProfile(profileId) {
   invalidatePrivacySession();
   healthRequestGeneration += 1;
   protocolRequestGeneration += 1;
-  if (state.activeWallet) {
+  if (state.activeWallet || evmConnection) {
     resetWalletSession();
   }
   state.selectedChainProfileId = profileId;
@@ -4518,6 +4552,7 @@ function setupAddressSuggestions() {
     config.input.addEventListener("click", () => showAddressSuggestions(currentConfig()));
     config.input.addEventListener("input", () => {
       const latestConfig = currentConfig();
+      if (latestConfig.input === els.veiledWithdrawRecipient) state.keplr.autoWithdrawRecipient = "";
       if (!latestConfig.list.hidden) {
         renderAddressSuggestions(latestConfig);
       }
@@ -4536,9 +4571,10 @@ function setupAddressSuggestions() {
   });
 }
 
-function resetMetaMaskSession() {
+function resetEvmSession() {
+  evmConnection?.dispose();
   invalidatePrivacySession();
-  state.wallet = defaultMetaMaskState();
+  state.wallet = defaultEvmState();
 }
 
 function resetDisclosureSessionState() {
@@ -4589,49 +4625,47 @@ function resetKeplrSession() {
 }
 
 function resetWalletSession() {
+  if (state.keplr.autoWithdrawRecipient && els.veiledWithdrawRecipient.value === state.keplr.autoWithdrawRecipient) {
+    els.veiledWithdrawRecipient.value = "";
+  }
   state.activeWallet = "";
-  resetMetaMaskSession();
+  resetEvmSession();
   resetKeplrSession();
 }
 
+function fillWithdrawRecipient(address) {
+  if (!address || els.veiledWithdrawRecipient.value) return;
+  els.veiledWithdrawRecipient.value = address;
+  state.keplr.autoWithdrawRecipient = address;
+}
+
 function currentWalletAccountForCopy() {
-  if (state.activeWallet === "metamask" && state.wallet.account) {
-    return state.wallet.account;
-  }
-  if (state.activeWallet === "keplr" && state.keplr.account) {
-    return state.keplr.account;
-  }
-  return "";
+  return state.activeWallet ? connectedPublicRecipientAddress() : "";
 }
 
 function connectedPublicRecipientAddress() {
-  if (isEvmTransparentMode() && state.wallet.account) {
-    return state.wallet.account;
-  }
-  return state.keplr.account || "";
+  if (isEvmTransport()) return state.wallet.account;
+  return state.keplr.account;
 }
 
 function renderWalletSession() {
-  const activeWallet = state.activeWallet;
   const profile = activeChainProfile();
   const walletKind = activeWalletKind();
   const profileReady = selectedProfileMatchesServer(profile);
-  const metamaskConnected = activeWallet === "metamask" && Boolean(state.wallet.account);
-  const keplrConnected = activeWallet === "keplr" && Boolean(state.keplr.account);
+  const connected = Boolean(currentWalletAccountForCopy());
+  const evmConnected = connected && isEvmTransport();
+  const cosmosConnected = connected && !evmConnected;
   const privacyConnected = Boolean(state.keplr.account);
-  const keplrReady = keplrConnected && state.keplr.addressMatches;
-  const connected = metamaskConnected || keplrConnected;
+  const signerReady = connected && state.keplr.addressMatches;
 
   els.walletStatus.textContent = !connected
     ? profileReady
       ? "Wallet Offline"
       : "Chain Not Running"
-    : metamaskConnected
-      ? "MetaMask Connected"
-      : keplrReady
-        ? "Keplr Connected"
-        : "Keplr Needs Reset";
-  els.walletStatus.classList.toggle("online", metamaskConnected || keplrReady);
+    : signerReady
+      ? `${walletLabel()} Connected`
+      : `${walletLabel()} Needs Reset`;
+  els.walletStatus.classList.toggle("online", signerReady);
 
   els.connectWallet.hidden = connected || walletKind !== "metamask";
   els.connectKeplr.hidden = connected || walletKind !== "keplr";
@@ -4639,24 +4673,24 @@ function renderWalletSession() {
   els.connectKeplr.disabled = !profileReady;
   els.disconnectWallet.hidden = !connected;
 
-  els.sessionWallet.textContent = metamaskConnected ? "MetaMask" : keplrConnected ? "Keplr" : "Not connected";
-  els.walletAccount.textContent = metamaskConnected
+  els.sessionWallet.textContent = connected ? walletLabel() : "Not connected";
+  els.walletAccount.textContent = evmConnected
     ? shorten(state.wallet.account, 12, 10)
-    : keplrConnected
+    : cosmosConnected
       ? state.keplr.account
       : "Not connected";
   els.copyWalletAccount.disabled = !currentWalletAccountForCopy();
-  els.walletChain.textContent = metamaskConnected
+  els.walletChain.textContent = evmConnected
     ? state.wallet.chainId || "-"
-    : keplrConnected
+    : cosmosConnected
       ? activeKeplrChainInfo()?.chainId || profile?.chainId || state.config?.chainId || "-"
       : "-";
-  els.walletSignatureHash.textContent = metamaskConnected && state.wallet.signatureHash
+  els.walletSignatureHash.textContent = evmConnected && state.wallet.signatureHash
     ? shorten(state.wallet.signatureHash, 14, 12)
-    : keplrConnected && state.keplr.signatureHash
+    : cosmosConnected && state.keplr.signatureHash
       ? `${shorten(state.keplr.signatureHash, 14, 12)}${state.keplr.verified ? " verified" : ""}`
       : "-";
-  els.keplrName.textContent = privacyConnected ? state.keplr.name || (metamaskConnected ? "MetaMask" : "Keplr") : "-";
+  els.keplrName.textContent = privacyConnected ? state.keplr.name || walletLabel() : "-";
   els.keplrPubkey.textContent = privacyConnected && state.keplr.pubkeyHex ? shorten(state.keplr.pubkeyHex, 14, 12) : "-";
   els.keplrSignerCheck.textContent = privacyConnected ? state.keplr.signerCheck || "Checking..." : "-";
   els.keplrBalance.textContent = privacyConnected ? state.keplr.balance || "-" : "-";
@@ -4910,7 +4944,7 @@ async function recordExternalRelayWithdrawHandoff(surface) {
 function setDepositStage(stage, { label = "deposit" } = {}) {
   const text = depositStageText(stage, {
     label,
-    wallet: state.activeWallet === "metamask" ? "MetaMask" : "Keplr"
+    wallet: walletLabel()
   });
   state.keplr.depositStage = text;
   state.keplr.depositStageKey = stage;
@@ -4962,7 +4996,7 @@ function renderKeplr() {
     fallback: state.keplr.depositStage,
     fallbackStage: state.keplr.depositStageKey,
     preferFallback: activeDepositPreparation,
-    wallet: state.activeWallet === "metamask" ? "MetaMask" : "Keplr"
+    wallet: walletLabel()
   });
   els.keplrDepositStage.textContent = depositStage.text;
   els.keplrDepositStage.dataset.stage = depositStage.stage;
@@ -4988,9 +5022,7 @@ function renderKeplr() {
   els.keplrWithdrawHeight.textContent = state.keplr.withdrawHeight || "-";
   els.keplrWithdrawNullifier.textContent = state.keplr.withdrawNullifierStatus;
   els.keplrWithdrawReceive.textContent = state.keplr.withdrawReceiveStatus;
-  if (connected && !els.veiledWithdrawRecipient.value) {
-    els.veiledWithdrawRecipient.value = state.keplr.account;
-  }
+  if (connected) fillWithdrawRecipient(connectedPublicRecipientAddress());
   renderMyKeplrNotes();
   els.fundKeplr.disabled = valueMovingActionGate.active || !serverFeature("faucet") || !signerReady;
   els.setupKeplrPrivacy.disabled = valueMovingActionGate.active || !signerReady || !privacyStorageReady;
@@ -5099,7 +5131,7 @@ function updateAmountActionButtons(status = {}) {
     || privacyBoundaryBlocked
     || sendPending
     || !hasPositiveUclairInput(els.keplrSendAmount)
-    || !isSendRecipientForWallet(els.keplrSendRecipient.value, state.activeWallet || activeWalletKind());
+    || !isSendRecipientForWallet(els.keplrSendRecipient.value);
   els.depositFromKeplr.disabled = valueMovingActionPending
     || !signerReady
     || !privacyStorageReady
@@ -5295,7 +5327,7 @@ function renderHealth(data) {
     browserClient = null;
     browserClientKey = "";
     browserClientDepositProofProvider = null;
-    if (state.activeWallet) resetWalletSession();
+    if (state.activeWallet || evmConnection) resetWalletSession();
   }
   state.accounts = data.accounts || [];
   if (!state.accounts.some(account => account.name === state.selectedAccount)) {
@@ -5514,10 +5546,10 @@ async function refreshWalletBalance({ sessionContext = privacySessionSnapshot() 
   const client = clairveilBrowserClient();
   const privacyAccount = state.keplr.account;
   const walletAccount = state.wallet.account;
-  if (isEvmTransparentMode()) {
+  if (isEvmTransport()) {
     if (!walletAccount) return;
     const [balanceHex, assetData] = await Promise.all([
-      requestMetaMask({
+      requestEvmWallet({
         method: "eth_getBalance",
         params: [walletAccount, "latest"]
       }),
@@ -6044,12 +6076,7 @@ async function decodeSelectedSelfViewDisclosure() {
 
 function disclosureMaterial() {
   if (!state.keplr.rootSignatureBase64) return null;
-  return derivePrivacyMaterial({
-    address: state.keplr.account,
-    pubKeyHex: state.keplr.pubkeyHex,
-    signatureBase64: state.keplr.rootSignatureBase64,
-    shieldedPrefix: shieldedPrefix()
-  });
+  return derivePrivacyMaterial({ ...currentPrivacyRootInput(), shieldedPrefix: shieldedPrefix() });
 }
 
 async function decodeDisclosureSource() {
@@ -6323,58 +6350,66 @@ async function decodeAuditorTransfer(txHash = state.auditor.selectedTxHash) {
   }
 }
 
-function canConnectWallet(walletType) {
-  if (state.activeWallet && state.activeWallet !== walletType) {
+function canConnectWallet(walletKind) {
+  if (state.activeWallet && state.activeWallet !== walletKind) {
     toast("Disconnect the current wallet before connecting another one.");
     return false;
   }
   return true;
 }
 
-async function connectWallet() {
+async function connectWallet(walletKind = "metamask") {
   const sessionContext = privacySessionSnapshot();
-  if (!canConnectWallet("metamask")) return;
-  if (activeWalletKind() !== "metamask") {
-    toast("Selected DApp chain uses Keplr.");
+  if (!canConnectWallet(walletKind)) return;
+  if (activeWalletKind() !== walletKind) {
+    toast(`Selected DApp chain uses ${walletLabel(activeWalletKind())}.`);
     return;
   }
   if (!selectedProfileMatchesServer()) {
     toast("Selected chain is not running in this DApp server. Restart the server for that chain profile.");
     return;
   }
-  if (!metaMaskProvider()) {
-    toast("MetaMask not found");
-    return;
+  if (!isEvmTransport()) return connectCosmosKeplr(sessionContext);
+  if (state.activeWallet || (pendingEvmSession && privacySessionIsCurrent(pendingEvmSession))) return;
+  evmConnection?.dispose();
+  pendingEvmSession = sessionContext;
+  let identity, connection;
+  try {
+    const provider = await selectEvmProvider(window, walletKind);
+    if (typeof provider.on !== "function" || typeof provider.removeListener !== "function") {
+      throw new Error(`${walletLabel(walletKind)} wallet events are unavailable`);
+    }
+    const request = evmSessionRequest(provider, sessionContext);
+    await ensureEvmChain(request);
+    const accounts = await request({ method: "eth_requestAccounts" });
+    const account = accounts[0];
+    if (!account) return;
+    assertPrivacySession(sessionContext);
+    // Observe changes throughout the final reads, before exposing this provider.
+    connection = bindEvmWalletProvider(provider, walletKind, account);
+    const connectedChainId = await ensureEvmChain(request);
+    const current = await request({ method: "eth_accounts" });
+    assertPrivacySession(sessionContext);
+    if (current[0]?.toLowerCase() !== account.toLowerCase()) throw new Error(`${walletLabel(walletKind)} account changed during connection`);
+    identity = clairveilBrowserClient().evmAccountIdentity(account);
+    resetKeplrSession();
+    state.activeWallet = walletKind;
+    state.wallet.account = account;
+    state.wallet.chainId = connectedChainId;
+  } catch (error) {
+    connection?.dispose();
+    throw error;
+  } finally {
+    if (pendingEvmSession === sessionContext) pendingEvmSession = null;
   }
-  await ensureMetaMaskChain();
-  const accounts = await requestMetaMask({ method: "eth_requestAccounts" });
-  const account = accounts[0] || "";
-  assertPrivacySession(sessionContext);
-  if (!account) {
-    resetWalletSession();
-    renderWallet();
-    renderKeplr();
-    return;
-  }
-  await ensureMetaMaskChain();
-  assertPrivacySession(sessionContext);
-  const connectedChainId = await requestMetaMask({ method: "eth_chainId" });
-  assertPrivacySession(sessionContext);
-  resetKeplrSession();
-  state.activeWallet = "metamask";
-  state.wallet.account = account;
-  state.wallet.chainId = connectedChainId;
-  const identity = clairveilBrowserClient().evmAccountIdentity(account);
   state.keplr.account = identity.address || "";
-  state.keplr.name = "MetaMask";
+  state.keplr.name = walletLabel(walletKind);
   state.keplr.pubkeyHex = identity.pubKeyHex || "";
   state.keplr.expectedAddress = identity.address || "";
   state.keplr.addressMatches = Boolean(identity.address);
   state.keplr.signerCheck = "OK (EVM address)";
   hydratePublicPendingTransactions();
-  if (!els.veiledWithdrawRecipient.value && identity.evmAddress) {
-    els.veiledWithdrawRecipient.value = identity.evmAddress;
-  }
+  fillWithdrawRecipient(identity.evmAddress);
   renderWallet();
   renderKeplr();
   const connectedSessionContext = privacySessionSnapshot();
@@ -6392,22 +6427,22 @@ async function connectWallet() {
   }
 }
 
-async function signMetaMaskSession() {
+async function signEvmSession() {
   const sessionContext = privacySessionSnapshot();
   assertPrivacySession(sessionContext);
   const account = state.wallet.account;
   if (!account) return;
-  await ensureMetaMaskChain();
+  await ensureEvmChain();
   assertPrivacySession(sessionContext);
   const local = selectedLocalAccount()?.name || "alice";
   const message = [
     "Clairveil local test session",
-    `MetaMask: ${account}`,
+    `${walletLabel()}: ${account}`,
     `Local signer: ${local}`,
     `Chain: ${state.config?.chainId || "clairveil-local-2"}`,
     `Time: ${new Date().toISOString()}`
   ].join("\n");
-  const signature = await requestMetaMask({
+  const signature = await requestEvmWallet({
     method: "personal_sign",
     params: [message, account]
   });
@@ -6419,8 +6454,8 @@ async function signMetaMaskSession() {
 }
 
 async function signSession() {
-  if (state.activeWallet === "metamask") {
-    await signMetaMaskSession();
+  if (isEvmTransport()) {
+    await signEvmSession();
     return;
   }
   if (state.activeWallet === "keplr") {
@@ -6499,17 +6534,7 @@ async function resolveKeplrSigner(chainId, key) {
   };
 }
 
-async function connectKeplr() {
-  const sessionContext = privacySessionSnapshot();
-  if (!canConnectWallet("keplr")) return;
-  if (activeWalletKind() !== "keplr") {
-    toast("Selected DApp chain uses MetaMask.");
-    return;
-  }
-  if (!selectedProfileMatchesServer()) {
-    toast("Selected chain is not running in this DApp server. Restart the server for that chain profile.");
-    return;
-  }
+async function connectCosmosKeplr(sessionContext) {
   if (!window.keplr) {
     toast("Keplr not found");
     return;
@@ -6524,7 +6549,7 @@ async function connectKeplr() {
   const signer = await resolveKeplrSigner(chainInfo.chainId, key);
   assertPrivacySession(sessionContext);
 
-  resetMetaMaskSession();
+  resetEvmSession();
   state.activeWallet = "keplr";
   state.keplr.account = signer.address || key.bech32Address || "";
   state.keplr.name = key.name || "";
@@ -6664,7 +6689,7 @@ async function fundKeplrUnlocked() {
     });
     assertLocalAccountRequestCurrent(sessionContext, localSignerIdentity);
     state.keplr.faucetHash = data.broadcast?.txhash || "";
-    state.keplr.faucetRecipient = isEvmTransparentMode() ? data.recipientEvm || recipient : data.recipient || recipient;
+    state.keplr.faucetRecipient = isEvmTransport() ? data.recipientEvm || recipient : data.recipient || recipient;
     if (data.unknown === true) {
       state.keplr.faucetSent = "Result unknown";
       els.keplrTxState.textContent = "Faucet result unknown";
@@ -6745,35 +6770,34 @@ async function setupKeplrPrivacy(options = {}) {
     setupBusy = true;
     setBusy(els.setupKeplrPrivacy, true);
     els.keplrTxState.textContent = "Setting up";
+    const client = clairveilBrowserClient();
     let account;
     let rootSignatureBase64;
-    if (state.activeWallet === "metamask") {
-      await ensureMetaMaskChain();
+    if (isEvmTransport()) {
+      await ensureEvmChain();
       assertPrivacySession(sessionContext);
-      const rootMessage = clairveilBrowserClient().buildRootSigningMessage(state.keplr.account, state.keplr.pubkeyHex);
-      const signatureHex = await requestMetaMask({
-        method: "personal_sign",
-        params: [rootMessage, state.wallet.account]
+      const signed = await client.signEvmPrivacyRoot({
+        provider: evmProvider(),
+        account: state.wallet.account
       });
       assertPrivacySession(sessionContext);
-      rootSignatureBase64 = bytesToBase64(hexToBytes(signatureHex));
-      account = clairveilBrowserClient().derivePrivacyAccount({
-        walletType: "evm",
-        address: state.keplr.account,
-        pubKeyHex: state.keplr.pubkeyHex,
-        signatureBase64: rootSignatureBase64
-      });
+      if (signed.address !== state.keplr.account || signed.pubKeyHex !== state.keplr.pubkeyHex) {
+        throw new Error("EVM account changed during privacy setup");
+      }
+      rootSignatureBase64 = signed.signatureBase64;
+      account = client.derivePrivacyAccount(signed);
     } else {
+      if (client.accountPrefix === "maroo") throw new Error("Maroo privacy requires an EVM wallet with personal_sign");
       if (!window.keplr) return false;
       const chainInfo = activeKeplrChainInfo();
       if (!chainInfo) {
         throw new Error("Selected chain does not include Keplr chain info");
       }
-      const rootMessage = clairveilBrowserClient().buildRootSigningMessage(state.keplr.account, state.keplr.pubkeyHex);
+      const rootMessage = client.buildRootSigningMessage(state.keplr.account, state.keplr.pubkeyHex);
       const signature = await window.keplr.signArbitrary(chainInfo.chainId, state.keplr.account, rootMessage);
       assertPrivacySession(sessionContext);
       rootSignatureBase64 = signature.signature;
-      account = clairveilBrowserClient().derivePrivacyAccount({
+      account = client.derivePrivacyAccount({
         address: state.keplr.account,
         pubKeyHex: state.keplr.pubkeyHex,
         signatureBase64: signature.signature
@@ -7034,8 +7058,8 @@ async function signDirectAndBroadcast(signDoc, options = {}) {
 }
 
 async function submitEvmTransaction(transaction, options = {}) {
-  if (!metaMaskProvider() || !state.wallet.account) {
-    throw new Error("MetaMask is not connected");
+  if (!evmProvider() || !state.wallet.account) {
+    throw new Error("EVM wallet is not connected");
   }
   const sessionContext = options.sessionContext || privacySessionSnapshot();
   const {
@@ -7173,23 +7197,24 @@ async function reconcilePublicTransaction(kind) {
   renderKeplr();
   try {
     let result;
+    let preparedDeposit = state.keplr.depositPrepared;
     if (evm) {
       if (isDeposit) {
+        state.keplr.depositExactEventConfirmed = false;
         const sender = state.wallet.account;
         const entry = capturedPublicPendingState(sessionContext)?.deposit;
-        if (entry?.evmRecoveryId) {
-          const saved = await loadEvmDepositRecovery(
-            await currentEvmDepositStore(sessionContext), entry.evmRecoveryId, sender
-          );
-          assertPrivacySession(sessionContext);
-          state.keplr.depositPrepared = saved.prepared;
-          result = await waitForEvmTransaction(txHash, "EVM deposit", saved);
-        } else {
-          result = await waitForLegacyEvmDeposit(clairveilBrowserClient(), txHash, {
-            sender,
-            contractAddress: activeChainProfile()?.evmPrivacyPrecompileAddress
-          });
+        if (!entry?.evmRecoveryId || normalizedHex(entry.txHash) !== normalizedHex(txHash)) {
+          throw new Error("Original prepared deposit is required for this transaction hash");
         }
+        const saved = await loadEvmDepositRecovery(
+          await currentEvmDepositStore(sessionContext), entry.evmRecoveryId, sender
+        );
+        assertPrivacySession(sessionContext);
+        if (!/^[0-9a-f]{64}$/.test(normalizedHex(saved.prepared?.noteCommitmentHex))) {
+          throw new Error("Prepared deposit note commitment is missing or invalid");
+        }
+        preparedDeposit = saved.prepared;
+        result = await waitForEvmTransaction(txHash, "EVM deposit", saved);
       } else {
         result = await waitForPublicEvmSend(clairveilBrowserClient(), txHash);
       }
@@ -7271,25 +7296,11 @@ async function reconcilePublicTransaction(kind) {
     assertPrivacySession(sessionContext);
 
     if (isDeposit) {
-      if (evm) state.keplr.depositExactEventConfirmed = true;
+      if (evm) state.keplr.depositPrepared = preparedDeposit;
       state.keplr.depositHeight = result.receipt?.blockNumber || result.tx?.height || result.height || state.keplr.depositHeight;
       updateIncludedDepositNetworkFee(result);
-      if (result.recoveryOnly) {
-        await scanKeplrNotes({ quiet: true, throwOnError: true, maxPages: 1000, sessionContext });
-        assertPrivacySession(sessionContext);
-        const recovered = recoveredLegacyEvmDepositNote(state.keplr.notes, result, baseDenom());
-        if (recovered) {
-          await withPublicTransactionLock(sessionContext, () => {
-            clearCapturedPublicPendingTransaction(sessionContext, "deposit", txHash);
-          });
-          assertPrivacySession(sessionContext);
-        }
-        state.keplr.depositRecoveryStatus = recovered ? "recovered" : "pending";
-        state.keplr.depositRecoveryMessage = recovered
-          ? "Recovered · canonical deposit event matched the owned encrypted note"
-          : "Included · matching owned note not found · Reset & Rescan required";
-      } else if (state.keplr.depositPrepared) {
-        await recoverDepositNote({ ...result, prepared: state.keplr.depositPrepared });
+      if (preparedDeposit) {
+        await recoverDepositNote({ ...result, prepared: preparedDeposit });
         assertPrivacySession(sessionContext);
       } else {
         try {
@@ -7390,13 +7401,13 @@ function evmWalletAdapter(sessionContext = privacySessionSnapshot(), {
   return {
     getChainId: async () => {
       assertPrivacySession(sessionContext);
-      const chainId = await requestMetaMask({ method: "eth_chainId" });
+      const chainId = await requestEvmWallet({ method: "eth_chainId" });
       assertPrivacySession(sessionContext);
       return chainId;
     },
     sendTransaction: async transaction => {
       assertPrivacySession(sessionContext);
-      await ensureMetaMaskChain();
+      await ensureEvmChain();
       assertPrivacySession(sessionContext);
       const estimated = await withEstimatedEvmGas({ ...transaction, from: walletAccount });
       const tx = preparedNonce != null
@@ -7415,7 +7426,7 @@ function evmWalletAdapter(sessionContext = privacySessionSnapshot(), {
       }
       let txHash;
       try {
-        txHash = await requestMetaMask({
+        txHash = await requestEvmWallet({
           method: "eth_sendTransaction",
           params: [tx]
         });
@@ -7456,15 +7467,13 @@ function evmPrivacyRequest(extra = {}) {
   return {
     walletType: "evm",
     evmWallet: evmWalletAdapter(),
-    address: state.keplr.account,
-    pubKeyHex: state.keplr.pubkeyHex,
-    signatureBase64: state.keplr.rootSignatureBase64,
+    ...currentPrivacyRootInput(),
     ...extra
   };
 }
 
 function privacyRequest(extra = {}) {
-  return state.activeWallet === "metamask"
+  return isEvmTransport()
     ? evmPrivacyRequest(extra)
     : keplrPrivacyRequest(extra);
 }
@@ -7668,14 +7677,14 @@ async function broadcastPrivacyDeposit(amount, label = "deposit", options = {}) 
   throwIfDepositProofCancelled(options.signal);
   assertDepositFunding(amount, exactFee);
   setDepositStage("wallet-approval", { label });
-  els.keplrTxState.textContent = state.activeWallet === "metamask" ? "Waiting for MetaMask" : "Waiting for Keplr";
+  els.keplrTxState.textContent = `Waiting for ${walletLabel()}`;
   const submit = () => broadcastPreparedPrivacy(data, label, {
     ...options,
     sessionContext,
     publicTransactionLockHeld: true,
     publicPendingKind: "deposit"
   });
-  const broadcast = state.activeWallet === "metamask"
+  const broadcast = isEvmTransport()
     ? await withPublicTransactionLock(sessionContext, async () => {
         assertNoCapturedPublicPendingTransaction(sessionContext, "deposit");
         let submitted;
@@ -7695,7 +7704,7 @@ async function broadcastPrivacyDeposit(amount, label = "deposit", options = {}) 
         assertPrivacySession(sessionContext);
         const txHash = transactionHashFromEvidence(submitted);
         if ((submitted.pending || submitted.unknown) && !txHash) {
-          throw new Error("MetaMask did not return a recoverable transaction hash");
+          throw new Error("EVM wallet did not return a recoverable transaction hash");
         }
         if (submitted.pending || submitted.unknown) {
           persistCapturedPublicPendingTransaction(sessionContext, "deposit", txHash);
@@ -7892,7 +7901,7 @@ async function broadcastPreparedPrivacy(data, label = "privacy transaction", opt
           accountPrefix: accountPrefix()
         }),
         accountPrefix: accountPrefix(),
-        ...(state.activeWallet === "metamask" ? { expectedEvmChainId: expectedEvmChainIdHex() } : {})
+        ...(isEvmTransport() ? { expectedEvmChainId: expectedEvmChainIdHex() } : {})
       }
     : {};
   const cosmosTransferValidation = data.reservationKind === "transfer"
@@ -7930,7 +7939,7 @@ async function broadcastPreparedPrivacy(data, label = "privacy transaction", opt
   };
   try {
     let evmRecoveryId = "";
-    if (state.activeWallet === "metamask" && options.publicPendingKind === "deposit") {
+    if (isEvmTransport() && options.publicPendingKind === "deposit") {
       const sender = state.wallet.account;
       evmRecoveryId = await saveEvmDepositRecovery(
         await currentEvmDepositStore(sessionContext), data.transaction, sender, data.prepared
@@ -7940,7 +7949,7 @@ async function broadcastPreparedPrivacy(data, label = "privacy transaction", opt
     const broadcast = await withPreparedReservationHeartbeat(data, async () => {
       assertPrivacySession(sessionContext);
       await beginPreparedPrivacySubmission(data);
-      if (state.activeWallet === "metamask" && preparedReservationIDs(data).length) {
+      if (isEvmTransport() && preparedReservationIDs(data).length) {
         // Cancellation has been checked and disabled. Save the original call,
         // not the witness/full preparation, before opening the wallet.
         await saveEvmDepositRecovery(
@@ -7949,7 +7958,7 @@ async function broadcastPreparedPrivacy(data, label = "privacy transaction", opt
         );
         assertPrivacySession(sessionContext);
       }
-      return state.activeWallet === "metamask"
+      return isEvmTransport()
         ? sendEvmTransaction(data.transaction, {
             label,
             waitForReceipt: Boolean(options.waitForEvmReceipt),
@@ -9741,7 +9750,7 @@ async function broadcastVeiledTransfer(amount, recipient, label = "veiled transf
     ...options,
     sessionContext
   });
-  els.keplrTxState.textContent = state.activeWallet === "metamask" ? "Waiting for MetaMask" : "Waiting for Keplr";
+  els.keplrTxState.textContent = `Waiting for ${walletLabel()}`;
   const broadcast = await broadcastPreparedPrivacy(data, label, {
     ...options,
     sessionContext
@@ -9813,7 +9822,7 @@ async function createExactWithdrawNote(amount, hooks = {}, options = {}) {
         els.keplrTxState.textContent = "Exact-note self transaction cancelled";
         return null;
       }
-      els.keplrTxState.textContent = `${state.activeWallet === "metamask" ? "Waiting for MetaMask" : "Waiting for Keplr"} (${step}/${maxPlannerSteps})`;
+      els.keplrTxState.textContent = `Waiting for ${walletLabel()} (${step}/${maxPlannerSteps})`;
       const plannerBroadcast = await broadcastPreparedPrivacy(data, "exact-note self transaction", {
         waitForEvmReceipt: true,
         sessionContext: options.sessionContext,
@@ -9832,7 +9841,7 @@ async function createExactWithdrawNote(amount, hooks = {}, options = {}) {
     }
 
     hooks.onFinalExactTransfer?.(data, step, maxPlannerSteps);
-    els.keplrTxState.textContent = state.activeWallet === "metamask" ? "Waiting for MetaMask" : "Waiting for Keplr";
+    els.keplrTxState.textContent = `Waiting for ${walletLabel()}`;
     const broadcast = await broadcastPreparedPrivacy(data, "exact-note self transfer", {
       waitForEvmReceipt: true,
       sessionContext: options.sessionContext,
@@ -9864,12 +9873,12 @@ async function sendFromKeplrUnlocked() {
   els.keplrTxState.textContent = "Preparing send";
   try {
     const recipient = requireValidSendRecipient();
-    if (state.activeWallet === "metamask") {
+    if (isEvmTransport()) {
       const transaction = clairveilBrowserClient().evmNativeSendTransaction({
         to: recipient,
         amount: amountInputValue(els.keplrSendAmount)
       });
-      els.keplrTxState.textContent = "Waiting for MetaMask";
+      els.keplrTxState.textContent = `Waiting for ${walletLabel()}`;
       const broadcast = await withPublicTransactionLock(sessionContext, async () => {
         assertNoCapturedPublicPendingTransaction(sessionContext, "send");
         let submitted;
@@ -9890,7 +9899,7 @@ async function sendFromKeplrUnlocked() {
         }
         assertPrivacySession(sessionContext);
         const txHash = transactionHashFromEvidence(submitted);
-        if (!txHash) throw new Error("MetaMask did not return a recoverable transaction hash");
+        if (!txHash) throw new Error("EVM wallet did not return a recoverable transaction hash");
         persistCapturedPublicPendingTransaction(sessionContext, "send", txHash);
         return submitted;
       });
@@ -9902,7 +9911,7 @@ async function sendFromKeplrUnlocked() {
       renderKeplr();
       showSendResult({
         success: true,
-        wallet: "MetaMask",
+        wallet: walletLabel(),
         txHash: state.keplr.sendHash
       });
       watchEvmBroadcast(broadcast, {
@@ -10158,7 +10167,7 @@ async function depositFromKeplrUnlocked(signal) {
     showNotice({
       title: recovered ? "Deposit 및 note 복구 완료" : "Deposit 포함 · note 복구 대기",
       message: recovered
-        ? `${state.activeWallet === "metamask" ? "MetaMask" : "Keplr"} deposit과 encrypted note 복구가 완료되었습니다.\nTx: ${shorten(state.keplr.depositHash, 14, 12)}`
+        ? `${walletLabel()} deposit과 encrypted note 복구가 완료되었습니다.\nTx: ${shorten(state.keplr.depositHash, 14, 12)}`
         : "트랜잭션은 성공했지만 note 복구가 아직 완료되지 않았습니다. Reset & Rescan으로 다시 복구할 수 있습니다."
     });
   } catch (error) {
@@ -10615,7 +10624,7 @@ async function transferFromVeiledUnlocked() {
           els.keplrTxState.textContent = "Self transaction cancelled";
           return;
         }
-        els.keplrTxState.textContent = `${state.activeWallet === "metamask" ? "Waiting for MetaMask" : "Waiting for Keplr"} (${step}/${maxPlannerSteps})`;
+        els.keplrTxState.textContent = `Waiting for ${walletLabel()} (${step}/${maxPlannerSteps})`;
         const plannerBroadcast = await broadcastPreparedPrivacy(data, "self transaction", {
           waitForEvmReceipt: true,
           sessionContext,
@@ -10660,9 +10669,9 @@ async function transferFromVeiledUnlocked() {
     updateTransferFlow(
       "transfer",
       "트랜스퍼 서명 대기",
-      `note 준비가 완료되었습니다. 이제 받는 사람에게 privacy transfer를 요청합니다. ${state.activeWallet === "metamask" ? "MetaMask" : "Keplr"}에서 최종 전송 내용을 확인하고 서명해 주세요.`
+      `note 준비가 완료되었습니다. 이제 받는 사람에게 privacy transfer를 요청합니다. ${walletLabel()}에서 최종 전송 내용을 확인하고 서명해 주세요.`
     );
-    els.keplrTxState.textContent = state.activeWallet === "metamask" ? "Waiting for MetaMask" : "Waiting for Keplr";
+    els.keplrTxState.textContent = `Waiting for ${walletLabel()}`;
     const broadcast = await broadcastPreparedPrivacy(finalData, "privacy transfer", {
       sessionContext,
       publicTransactionLockHeld
@@ -10907,9 +10916,9 @@ async function withdrawFromVeiledUnlocked({ relayMode = false } = {}) {
     updateTransferFlow(
       "transfer",
       "위드드로우 서명 대기",
-      `note 준비가 완료되었습니다. 이제 Clair balance로 이동할 withdraw를 요청합니다. ${state.activeWallet === "metamask" ? "MetaMask" : "Keplr"}에서 최종 내용을 확인하고 서명해 주세요.`
+      `note 준비가 완료되었습니다. 이제 Clair balance로 이동할 withdraw를 요청합니다. ${walletLabel()}에서 최종 내용을 확인하고 서명해 주세요.`
     );
-    els.keplrTxState.textContent = state.activeWallet === "metamask" ? "Waiting for MetaMask" : "Waiting for Keplr";
+    els.keplrTxState.textContent = `Waiting for ${walletLabel()}`;
     const broadcast = await broadcastPreparedPrivacy(data, "privacy withdraw", {
       sessionContext,
       publicTransactionLockHeld
@@ -11031,7 +11040,7 @@ async function withdrawFromVeiledUnlocked({ relayMode = false } = {}) {
 }
 
 els.connectWallet.addEventListener("click", () => connectWallet().catch(reportAsyncError));
-els.connectKeplr.addEventListener("click", () => connectKeplr().catch(reportAsyncError));
+els.connectKeplr.addEventListener("click", () => connectWallet("keplr").catch(reportAsyncError));
 els.disconnectWallet.addEventListener("click", disconnectWallet);
 els.dappChainSelect.addEventListener("change", event => selectDappChainProfile(event.target.value));
 els.noteScanEndpoint.addEventListener("change", event => {
@@ -11142,32 +11151,9 @@ els.accountSelect.addEventListener("change", event => {
   refreshSelectedAccount().catch(reportAsyncError);
 });
 
-const injectedMetaMask = metaMaskProvider();
-if (injectedMetaMask) {
-  injectedMetaMask.on?.("accountsChanged", accounts => {
-    if (state.activeWallet !== "metamask") return;
-    resetWalletSession();
-    renderWallet();
-    renderKeplr();
-    if (!accounts[0]) {
-      return;
-    }
-    toast("MetaMask account changed. Reconnect wallet to refresh privacy identity.");
-  });
-  injectedMetaMask.on?.("chainChanged", chainId => {
-    if (state.activeWallet !== "metamask") return;
-    resetWalletSession();
-    renderWallet();
-    renderKeplr();
-    toast(`MetaMask network changed to ${chainId}. Reconnect wallet before continuing.`);
-  });
-}
-
 window.addEventListener("keplr_keystorechange", () => {
-  if (state.activeWallet === "keplr") {
-    state.activeWallet = "";
-  }
-  resetKeplrSession();
+  if ((state.activeWallet || activeWalletKind()) !== "keplr") return;
+  resetWalletSession();
   renderWallet();
   renderKeplr();
 });

@@ -10,6 +10,7 @@ import type {
   DepositProofProvider
 } from "clairveiljs/browser-dapp";
 import { LocalStorageNoteStore } from "clairveiljs/note-store";
+import type { Eip1193Provider } from "clairveiljs/evm";
 
 const gasPriceStep = { low: 1, average: 1, high: 1 };
 
@@ -110,10 +111,10 @@ const cosmosDepositProofProvider: CosmosDepositProofProvider = async request => 
 const evmDepositProofProvider: DepositProofProvider = async input => ({
   version: "v1",
   proof_hex: canonicalDepositProofHex,
-  note_commitment_hex: input.noteCommitmentHex
+  note_commitment_hex: input.note_commitment_hex
 });
 
-async function typeSmoke(storage: Storage) {
+async function typeSmoke(storage: Storage, provider: Eip1193Provider, account: string) {
   const validated = validateClairveilWebClientConfig(config);
   const activeId: string = validated.activeProfile.id;
   const noteStore = new LocalStorageNoteStore({
@@ -160,8 +161,10 @@ async function typeSmoke(storage: Storage) {
     getChainId: async () => "0x32f",
     sendTransaction: async () => `0x${"ab".repeat(32)}`
   };
+  const signed = await evm.signEvmPrivacyRoot({ provider, account });
+  evm.derivePrivacyAccount(signed);
   const preparedEvmDeposit = evm.prepareDeposit({
-    ...identity,
+    ...signed,
     amount: "1utoken",
     evmWallet,
     depositProofProvider: evmDepositProofProvider
