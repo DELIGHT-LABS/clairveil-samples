@@ -72,4 +72,5 @@ jobs:
         run: npm run verify:release
 
       - name: Test local Go helpers
-        run: go test ./deposit-prover ./tools/auditor-material
+        # Use go.mod because vendor/ stores npm archives for the custody app.
+        run: go test -mod=readonly ./deposit-prover ./tools/auditor-material
